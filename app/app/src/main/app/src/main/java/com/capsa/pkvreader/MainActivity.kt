@@ -1465,6 +1465,7 @@ object LocalCardReader {
     private fun ocrZoomedSingleCardRank(src: Bitmap, card: Rect): String? {
         val x0 = card.left.coerceIn(0, src.width - 1)
         val y0 = card.top.coerceIn(0, src.height - 1)
+        if (src.width - x0 < 14 || src.height - y0 < 14) return null
         val cw = (card.width() * 0.44f).toInt().coerceIn(14, src.width - x0)
         val ch = (card.height() * 0.34f).toInt().coerceIn(14, src.height - y0)
         val crop = Bitmap.createBitmap(src, x0, y0, cw, ch)
@@ -1490,7 +1491,7 @@ object LocalCardReader {
                 }
             }
         }
-        return normalizeRankToken(txt.text.replace("\s+".toRegex(), ""))
+        return normalizeRankToken(txt.text.replace(Regex("\\s+"), ""))
     }
 
     private fun scanPkvPortraitHand(bmp: Bitmap, maxCards: Int): List<String> {
@@ -1616,7 +1617,7 @@ object LocalCardReader {
                         min(h - 1, box.top + estCardH)
                     )
                     val suit = extractPkvSuit(pixels, w, h, pseudoCard, box, rk) ?: continue
-                    candidates.add(Candidate(rk + suit, suit.second, box.centerX(), box.centerY()))
+                    candidates.add(Candidate(rk + suit.first, suit.second, box.centerX(), box.centerY()))
                 }
             }
         }
