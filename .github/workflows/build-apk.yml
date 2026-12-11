@@ -11,6 +11,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Normalize project file paths
+        run: |
+          if [ ! -f settings.gradle.kts ]; then
+            F=$(find . -maxdepth 8 -name "settings.gradle.kts" | head -n 1)
+            [ -n "$F" ] && cp "$F" settings.gradle.kts
+          fi
+          if [ ! -f app/build.gradle.kts ]; then
+            F=$(find . -maxdepth 8 -name "build.gradle.kts" | head -n 1)
+            if [ -n "$F" ]; then mkdir -p app && cp "$F" app/build.gradle.kts; fi
+          fi
+          if [ ! -f app/src/main/AndroidManifest.xml ]; then
+            F=$(find . -maxdepth 10 -name "AndroidManifest.xml" | head -n 1)
+            if [ -n "$F" ]; then mkdir -p app/src/main && cp "$F" app/src/main/AndroidManifest.xml; fi
+          fi
+          if [ ! -f app/src/main/java/com/capsa/pkvreader/MainActivity.kt ]; then
+            F=$(find . -maxdepth 14 -name "MainActivity.kt" | head -n 1)
+            if [ -n "$F" ]; then mkdir -p app/src/main/java/com/capsa/pkvreader && cp "$F" app/src/main/java/com/capsa/pkvreader/MainActivity.kt; fi
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
