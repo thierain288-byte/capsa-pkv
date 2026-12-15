@@ -40,6 +40,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -252,13 +255,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP (Khusus PKV Games)"
+            text = "PKV Capsa 4 HP · v2.0 (Khusus PKV Games)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Kalibrasi khusus 52 kartu meja PKV Games Portrait — Terpisah dari Beta39 v3.3"
+            text = "Kalibrasi 52 kartu PKV Portrait + Panel Susun & Raja — Terpisah dari Beta39 v3.8"
             setTextColor(Color.parseColor("#38BDF8"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -593,7 +596,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         val tvTitle = TextView(this).apply {
-            text = "HP Induk PKV · Kamar $room"
+            text = "HP Induk PKV · Kamar $room · Tanpa Limit"
             setTextColor(Color.parseColor("#34D399"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -674,6 +677,214 @@ class MainActivity : AppCompatActivity() {
                         .putBoolean("serverLoggedIn", true)
                         .apply()
                     updateLoginBadge()
+
+                    val indukPatchJs = """
+                    (function() {
+                      if (window.__capsaIndukPatchInstalled) return;
+                      window.__capsaIndukPatchInstalled = true;
+
+                      var styleEl = document.createElement('style');
+                      styleEl.textContent =
+                        '.capsa-flip-col { display: flex !important; flex-direction: column !important; gap: 1.25rem !important; }' +
+                        '.capsa-flip-col > * { margin-top: 0 !important; }' +
+                        '.capsa-flip-builder { display: flex !important; flex-direction: column !important; gap: 0.75rem !important; }' +
+                        '.capsa-flip-builder > * { margin-top: 0 !important; }';
+                      document.head.appendChild(styleEl);
+
+                      function findButtonExactOrSub(substr, exactOnly) {
+                        var btns = document.querySelectorAll('button');
+                        for (var i = 0; i < btns.length; i++) {
+                          var txt = (btns[i].innerText || btns[i].textContent || '').trim();
+                          if (exactOnly ? (txt === substr) : (txt.indexOf(substr) !== -1)) {
+                            return btns[i];
+                          }
+                        }
+                        return null;
+                      }
+
+                      function replaceButtonText(btn, fromStr, toStr) {
+                        if (!btn) return;
+                        var walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT, null, false);
+                        var node;
+                        while ((node = walker.nextNode())) {
+                          if (node.nodeValue && node.nodeValue.indexOf(fromStr) !== -1) {
+                            node.nodeValue = node.nodeValue.split(fromStr).join(toStr);
+                          }
+                        }
+                      }
+
+                      var isApplying = false;
+                      function applyUiPatches() {
+                        if (isApplying) return;
+                        isApplying = true;
+                        try {
+                          var btns = document.querySelectorAll('button');
+                          for (var i = 0; i < btns.length; i++) {
+                            var t = (btns[i].innerText || btns[i].textContent || '').trim();
+                            if (t.indexOf('REFRESH DISPLAY') !== -1) {
+                              replaceButtonText(btns[i], 'REFRESH DISPLAY', 'DISPLAY');
+                              if (btns[i].getAttribute('data-capsa-display') !== '1') {
+                                btns[i].setAttribute('data-capsa-display', '1');
+                              }
+                            } else if (t === 'DISPLAY') {
+                              if (btns[i].getAttribute('data-capsa-display') !== '1') {
+                                btns[i].setAttribute('data-capsa-display', '1');
+                              }
+                            }
+                          }
+
+                          var ps = document.querySelectorAll('p');
+                          for (var p = 0; p < ps.length; p++) {
+                            var pt = ps[p].textContent || '';
+                            if (pt.indexOf('tetap tampil sampai tekan Reset Meja') !== -1) {
+                              ps[p].textContent = '13 kartu sisa & susunan siap — saat ronde baru mulai, cukup tekan DISPLAY 1x untuk ganti kartu baru.';
+                            } else if (pt.indexOf('Bawah 5 · Tengah 5 · Atas 3') !== -1) {
+                              ps[p].textContent = pt.replace('Bawah 5 · Tengah 5 · Atas 3', 'Atas 3 · Tengah 5 · Bawah 5');
+                            }
+                          }
+
+                          var s13 = document.getElementById('sisa-13');
+                          if (s13) {
+                            var h2 = s13.querySelector('h2');
+                            if (h2 && h2.textContent && h2.textContent.indexOf('Sisa Kartu Terkunci (Reset Meja untuk ulang)') !== -1) {
+                              h2.textContent = h2.textContent.replace('Sisa Kartu Terkunci (Reset Meja untuk ulang)', 'Sisa Kartu Ronde Ini (Tekan DISPLAY di ronde baru)');
+                            }
+                          }
+
+                          var susunan = document.getElementById('susunan');
+                          if (susunan) {
+                            var sub = susunan.querySelector('p');
+                            if (sub && sub.textContent && sub.textContent.indexOf('Bawah paling kuat') === 0) {
+                              sub.textContent = 'Atas ringan · Tengah menengah · Bawah paling kuat · Pair tidak dipecah';
+                            }
+                            var listBox = susunan.querySelector('div.pt-4');
+                            if (listBox) {
+                              if (!listBox.classList.contains('capsa-flip-col')) {
+                                listBox.classList.add('capsa-flip-col');
+                              }
+                              var ch = listBox.children;
+                              var dividerCount = 0;
+                              for (var j = 0; j < ch.length; j++) {
+                                var el = ch[j];
+                                var text = el.innerText || el.textContent || '';
+                                var targetOrder = '';
+                                if (el.getAttribute('role') === 'tablist') {
+                                  targetOrder = '2';
+                                } else if (text.indexOf('Terdeteksi Susunan Spesial') !== -1) {
+                                  targetOrder = '1';
+                                } else if (el.tagName === 'P') {
+                                  targetOrder = '3';
+                                } else if (text.indexOf('Atas (3 Kartu)') !== -1) {
+                                  targetOrder = '4';
+                                } else if (el.className && el.className.indexOf('border-t') !== -1) {
+                                  dividerCount += 1;
+                                  targetOrder = dividerCount === 1 ? '5' : '7';
+                                } else if (text.indexOf('Tengah (5 Kartu)') !== -1) {
+                                  targetOrder = '6';
+                                } else if (text.indexOf('Bawah (5 Kartu)') !== -1) {
+                                  targetOrder = '8';
+                                }
+                                if (targetOrder && el.style.order !== targetOrder) {
+                                  el.style.order = targetOrder;
+                                }
+                              }
+                            }
+                          }
+
+                          var builder = document.getElementById('susun-induk-raja');
+                          if (builder) {
+                            var divs = builder.querySelectorAll('div');
+                            for (var d = 0; d < divs.length; d++) {
+                              var dc = divs[d].children;
+                              if (dc.length === 3 &&
+                                  (dc[0].textContent || '').indexOf('BAWAH (') !== -1 &&
+                                  (dc[1].textContent || '').indexOf('TENGAH (') !== -1 &&
+                                  (dc[2].textContent || '').indexOf('ATAS (') !== -1) {
+                                if (!divs[d].classList.contains('capsa-flip-builder')) {
+                                  divs[d].classList.add('capsa-flip-builder');
+                                }
+                                if (dc[2].style.order !== '1') dc[2].style.order = '1';
+                                if (dc[1].style.order !== '2') dc[1].style.order = '2';
+                                if (dc[0].style.order !== '3') dc[0].style.order = '3';
+                                break;
+                              }
+                            }
+                          }
+                        } finally {
+                          isApplying = false;
+                        }
+                      }
+
+                      var bypassClick = false;
+                      var resettingNow = false;
+                      document.addEventListener('click', function(e) {
+                        if (bypassClick) return;
+                        var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                        if (!btn) return;
+                        var label = (btn.innerText || btn.textContent || '').trim();
+                        if (btn.getAttribute('data-capsa-display') !== '1' && label !== 'DISPLAY' && label !== 'REFRESH DISPLAY') {
+                          return;
+                        }
+                        if (resettingNow) {
+                          e.preventDefault();
+                          e.stopImmediatePropagation();
+                          return;
+                        }
+
+                        var bodyTxt = document.body ? (document.body.innerText || '') : '';
+                        var hasFullRound =
+                          bodyTxt.indexOf('P1: 13/13 | P2: 13/13 | P3: 13/13') !== -1 ||
+                          bodyTxt.indexOf('Masuk 39/39') !== -1 ||
+                          bodyTxt.indexOf('Sisa Kartu Terkunci') !== -1 ||
+                          bodyTxt.indexOf('Sisa Kartu Ronde Ini') !== -1;
+
+                        if (!hasFullRound) return;
+
+                        var resetBtn = findButtonExactOrSub('Reset Meja', false);
+                        if (!resetBtn) return;
+
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        resettingNow = true;
+
+                        resetBtn.click();
+
+                        var tries = 0;
+                        var timer = setInterval(function() {
+                          tries += 1;
+                          var txtNow = document.body ? (document.body.innerText || '') : '';
+                          var cleared =
+                            txtNow.indexOf('Masuk 0/39') !== -1 &&
+                            txtNow.indexOf('Sisa Kartu Terkunci') === -1 &&
+                            txtNow.indexOf('Sisa Kartu Ronde Ini') === -1;
+                          if ((cleared && tries >= 2) || tries >= 10) {
+                            clearInterval(timer);
+                            setTimeout(function() {
+                              resettingNow = false;
+                              var targetBtn =
+                                document.querySelector('button[data-capsa-display="1"]') ||
+                                findButtonExactOrSub('DISPLAY', true) ||
+                                findButtonExactOrSub('REFRESH DISPLAY', false);
+                              if (targetBtn) {
+                                bypassClick = true;
+                                targetBtn.click();
+                                setTimeout(function() { bypassClick = false; }, 120);
+                              }
+                            }, 240);
+                          }
+                        }, 50);
+                      }, true);
+
+                      applyUiPatches();
+                      var obs = new MutationObserver(function() {
+                        applyUiPatches();
+                      });
+                      if (document.body) {
+                        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+                      }
+                    })();
+                    """.trimIndent()
+                    view?.evaluateJavascript(indukPatchJs, null)
                 }
             }
         }
@@ -688,7 +899,7 @@ class MainActivity : AppCompatActivity() {
         }
         dialog.show()
         webView.loadUrl(indukUrl)
-        tvStatus.text = "Mode Induk PKV aktif (Kamar $room)."
+        tvStatus.text = "Mode Induk PKV aktif (Kamar $room · Tanpa Limit)."
     }
 
     override fun onStart() {
@@ -966,7 +1177,18 @@ object LocalCardReader {
         val maxC = max(r, max(g, b))
         val minC = min(r, min(g, b))
         val lum = (30 * r + 59 * g + 11 * b) / 100
-        return lum < 105 && (maxC - minC) <= 45
+        return lum < 140 && (maxC - minC) <= 45
+    }
+
+    private fun isStrongPkvInk(p: Int): Boolean {
+        val k = classifyPkvInk(p)
+        if (k == 0) return false
+        if (k == 1 || k == 3 || k == 4) return true
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        val lum = (30 * r + 59 * g + 11 * b) / 100
+        return lum < 125
     }
 
     private fun detectPkvHandBoxes(pixels: IntArray, w: Int, h: Int): List<Rect> {
@@ -1282,17 +1504,21 @@ object LocalCardReader {
         val sy0: Int
         val sy1: Int
         if (below) {
-            sx0 = max(card.left + 2, rbox.left - 2).coerceIn(0, w - 1)
-            sx1 = min(card.left + (cw * 0.195f).toInt(), rbox.right + 2).coerceIn(sx0, w - 1)
+            sx0 = max(card.left + 1, rbox.left - 3).coerceIn(0, w - 1)
+            sx1 = min(card.right - 2, card.left + (cw * 0.23f).toInt()).coerceIn(sx0, w - 1)
             sy0 = (rbox.bottom + 1).coerceIn(0, h - 1)
             sy1 = min(card.bottom - 2, card.top + (ch * 0.42f).toInt()).coerceIn(sy0, h - 1)
         } else {
             sx0 = (rbox.right + 2).coerceIn(0, w - 1)
-            sx1 = min(card.right - 2, card.left + (cw * 0.48f).toInt()).coerceIn(sx0, w - 1)
-            sy0 = (card.top + (ch * 0.14f).toInt()).coerceIn(0, h - 1)
-            sy1 = min(card.bottom - 2, card.top + (ch * 0.43f).toInt()).coerceIn(sy0, h - 1)
+            val rightLimit = min(rbox.right + max(10, (cw * 0.23f).toInt()), card.left + (cw * 0.44f).toInt())
+            sx1 = min(card.right - 2, rightLimit).coerceIn(sx0, w - 1)
+            sy0 = (card.top + (ch * 0.12f).toInt()).coerceIn(0, h - 1)
+            sy1 = min(card.bottom - 2, card.top + (ch * 0.42f).toInt()).coerceIn(sy0, h - 1)
         }
         if (sx1 - sx0 < 4 || sy1 - sy0 < 4) return null
+
+        val maxSuitH = if (below) max(10, (ch * 0.18f).toInt()) else max(9, (ch * 0.145f).toInt())
+        val minActiveH = max(5, (ch * 0.06f).toInt())
 
         var iy0 = -1
         var iy1 = -1
@@ -1309,10 +1535,11 @@ object LocalCardReader {
                 iy1 = y
                 active += 1
                 empty = 0
+                if (iy1 - iy0 + 1 >= maxSuitH) break
             } else if (iy0 != -1) {
                 empty += 1
                 if (empty >= 2) {
-                    if (active >= 4) break
+                    if (active >= minActiveH) break
                     iy0 = -1
                     iy1 = -1
                     empty = 0
@@ -1323,53 +1550,102 @@ object LocalCardReader {
         if (iy0 == -1 || iy1 - iy0 < 3) return null
 
         val bandW = sx1 - sx0 + 1
+        val strongCols = IntArray(bandW)
         val colCounts = IntArray(bandW)
         for (y in iy0..iy1) {
             val rowOff = y * w
-            for (x in sx0..sx1) {
-                if (classifyPkvInk(pixels[rowOff + x]) != 0) {
-                    colCounts[x - sx0] += 1
-                }
+            for (dx in 0 until bandW) {
+                val p = pixels[rowOff + sx0 + dx]
+                if (classifyPkvInk(p) != 0) colCounts[dx] += 1
+                if (isStrongPkvInk(p)) strongCols[dx] += 1
             }
         }
-        var pk = 0
-        for (i in 1 until bandW) {
-            if (colCounts[i] > colCounts[pk]) pk = i
-        }
-        var cl = pk
-        var emp = 0
-        while (cl > 0) {
-            cl -= 1
-            if (colCounts[cl] == 0) {
-                emp += 1
-                if (emp >= 2) {
-                    cl += 2
-                    break
-                }
-            } else emp = 0
-        }
-        var cr = pk
-        emp = 0
-        while (cr < bandW - 1) {
-            cr += 1
-            if (colCounts[cr] == 0) {
-                emp += 1
-                if (emp >= 2) {
-                    cr -= 2
-                    break
-                }
-            } else emp = 0
-        }
-        while (cl < cr && colCounts[cl] == 0) cl += 1
-        while (cr > cl && colCounts[cr] == 0) cr -= 1
 
-        val sw = cr - cl + 1
+        val searchLim = max(1, (bandW * (if (below) 0.85f else 0.78f)).toInt()).coerceAtMost(bandW)
+        var bestClx = -1
+        var bestCrx = -1
+        var bestScore = -1f
+        var dx = 0
+        while (dx < bandW) {
+            if (strongCols[dx] > 0) {
+                val s = dx
+                var mass = 0
+                var mx = 0
+                while (dx < bandW && strongCols[dx] > 0) {
+                    val v = strongCols[dx]
+                    mass += v
+                    if (v > mx) mx = v
+                    dx += 1
+                }
+                val e = dx - 1
+                if ((e - s + 1) >= 3 && mx >= 3 && s < max(4, searchLim)) {
+                    val sc = if (below || s <= (bandW * 0.45f).toInt()) mass.toFloat() else mass * 0.6f
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestClx = s
+                        bestCrx = e
+                    }
+                }
+            } else {
+                dx += 1
+            }
+        }
+
+        var clx: Int
+        var crx: Int
+        if (bestClx != -1) {
+            clx = bestClx
+            crx = bestCrx
+            if (clx > 0 && colCounts[clx - 1] > 0 && (clx == 1 || strongCols[clx - 2] == 0)) clx -= 1
+            if (crx < bandW - 1 && colCounts[crx + 1] > 0 && (crx == bandW - 2 || strongCols[crx + 2] == 0)) crx += 1
+        } else {
+            var pk = 0
+            for (k in 1 until searchLim) {
+                if (colCounts[k] > colCounts[pk]) pk = k
+            }
+            clx = pk
+            while (clx > 0 && colCounts[clx - 1] > 0) clx -= 1
+            crx = pk
+            while (crx < bandW - 1 && colCounts[crx + 1] > 0) crx += 1
+        }
+
+        val fx0 = sx0 + clx
+        val fx1 = sx0 + crx
+        val yCap = min(sy1, iy0 + maxSuitH - 1)
+        var ny0 = -1
+        var ny1 = -1
+        var emp = 0
+        var act = 0
+        for (y in iy0..yCap) {
+            val rowOff = y * w
+            var rc = 0
+            for (x in fx0..fx1) {
+                if (classifyPkvInk(pixels[rowOff + x]) != 0) rc += 1
+            }
+            if (rc >= 1) {
+                if (ny0 == -1) ny0 = y
+                ny1 = y
+                act += 1
+                emp = 0
+            } else if (ny0 != -1) {
+                emp += 1
+                if (emp >= 2 && act >= 4) break
+            }
+        }
+        if (ny0 != -1 && ny1 - ny0 >= 3) {
+            iy0 = ny0
+            iy1 = ny1
+        }
+
+        val sw = fx1 - fx0 + 1
         val sh = iy1 - iy0 + 1
         if (sw < 4 || sh < 4) return null
 
         val spans = FloatArray(sh)
         val runs = IntArray(sh)
-        val coreWidths = ArrayList<Int>(sh)
+        val inkWidths = IntArray(sh)
+        val dWidths = IntArray(sh)
+        val rowCols = IntArray(sw)
         var redCnt = 0
         var darkCnt = 0
         var blueCnt = 0
@@ -1379,14 +1655,16 @@ object LocalCardReader {
             val rowOff = (iy0 + r) * w
             var lm = -1
             var rm = -1
+            var dlm = -1
+            var drm = -1
             var inRun = false
             var rn = 0
-            var clm = -1
-            var crm = -1
+            var colLen = 0
             for (c in 0 until sw) {
-                val p = pixels[rowOff + sx0 + cl + c]
+                val p = pixels[rowOff + fx0 + c]
                 val k = classifyPkvInk(p)
                 if (k != 0) {
+                    rowCols[colLen++] = c
                     when (k) {
                         1 -> redCnt += 1
                         3 -> blueCnt += 1
@@ -1403,13 +1681,53 @@ object LocalCardReader {
                     inRun = false
                 }
                 if (isCoreBlackInk(p)) {
-                    if (clm == -1) clm = c
-                    crm = c
+                    if (dlm == -1) dlm = c
+                    drm = c
                 }
             }
             spans[r] = if (lm != -1) (rm - lm + 1).toFloat() / sw else 0f
+            dWidths[r] = if (dlm != -1) drm - dlm + 1 else 0
             runs[r] = rn
-            if (clm != -1) coreWidths.add(crm - clm + 1)
+
+            if (colLen == 0) {
+                inkWidths[r] = 0
+            } else {
+                var segCount = 0
+                var bestSegCnt = 0
+                var bestSegW = 0
+                var hasSingleSpeck = false
+                var segStart = rowCols[0]
+                var segPrev = rowCols[0]
+                var segPix = 1
+                for (idx in 1 until colLen) {
+                    val col = rowCols[idx]
+                    if (col - segPrev <= 2) {
+                        segPrev = col
+                        segPix += 1
+                    } else {
+                        segCount += 1
+                        if (segPix == 1) hasSingleSpeck = true
+                        if (segPix > bestSegCnt) {
+                            bestSegCnt = segPix
+                            bestSegW = segPrev - segStart + 1
+                        }
+                        segStart = col
+                        segPrev = col
+                        segPix = 1
+                    }
+                }
+                segCount += 1
+                if (segPix == 1) hasSingleSpeck = true
+                if (segPix > bestSegCnt) {
+                    bestSegCnt = segPix
+                    bestSegW = segPrev - segStart + 1
+                }
+                inkWidths[r] = if (segCount >= 2 && bestSegCnt > 1 && hasSingleSpeck) {
+                    bestSegW
+                } else {
+                    rm - lm + 1
+                }
+            }
         }
 
         if (blueCnt >= max(6, (redCnt + darkCnt) * 2)) return "D" to 0.96f
@@ -1424,9 +1742,9 @@ object LocalCardReader {
             return sum / (r1 - r0 + 1)
         }
 
-        return if (isRed) {
+        if (isRed) {
             var notch = false
-            val nLim = max(1, (0.30f * sh).toInt()).coerceAtMost(sh)
+            val nLim = max(1, (0.32f * sh).toInt()).coerceAtMost(sh)
             for (r in 0 until nLim) {
                 if (runs[r] >= 2) {
                     notch = true
@@ -1434,30 +1752,89 @@ object LocalCardReader {
                 }
             }
             val avgTop2 = (spans[0] + spans[min(1, sh - 1)]) / 2f
-            val topS = avgSpan(0.10f, 0.35f)
-            val botS = avgSpan(0.66f, 0.90f)
-            if (notch || avgTop2 >= 0.68f || topS >= botS * 1.38f) {
-                "H" to 0.95f
-            } else {
-                "D" to 0.95f
+            val topBody2 = (spans[min(1, sh - 1)] + spans[min(2, sh - 1)]) / 2f
+            val topEdge = avgSpan(0.0f, 0.25f)
+            val botEdge = avgSpan(0.75f, 1.0f)
+            val topMid = avgSpan(0.12f, 0.42f)
+            val botMid = avgSpan(0.62f, 0.92f)
+            var pkRow = 0
+            for (r in 1 until sh) {
+                if (spans[r] > spans[pkRow]) pkRow = r
             }
+            val pkFrac = pkRow.toFloat() / max(1, sh - 1)
+            val isH = notch ||
+                avgTop2 >= 0.65f ||
+                (topBody2 >= 0.80f && topMid >= botMid * 1.38f && pkFrac <= 0.36f) ||
+                (topEdge >= botEdge * 1.48f && spans[min(1, sh - 1)] >= 0.72f)
+            return if (isH) "H" to 0.95f else "D" to 0.95f
         } else {
-            if (coreWidths.size >= 5) {
-                var mcw = 1
-                for (v in coreWidths) if (v > mcw) mcw = v
-                val cs = FloatArray(coreWidths.size) { i -> coreWidths[i].toFloat() / mcw }
+            var maxIw = 1
+            for (v in inkWidths) if (v > maxIw) maxIw = v
+            val head = ArrayList<Float>(sh)
+            var peakSeen = false
+            for (r in 0 until sh) {
+                val iw = inkWidths[r]
+                if (iw >= maxIw * 0.78f) peakSeen = true
+                if (peakSeen && iw < maxIw * 0.48f && r >= sh * 0.55f) break
+                if (iw > 0) head.add(iw.toFloat() / maxIw)
+            }
+            if (head.size >= 5) {
+                val wideTop = head[0] >= 0.37f ||
+                    (head[0] >= 0.33f && (head[1] - head[0]) <= 0.12f && head.size <= 10)
                 var hasPlateau = false
-                val lim = min(4, cs.size - 2)
+                var hasPinch = false
+                val lim = min(5, head.size - 2)
                 for (r in 0 until lim) {
-                    if (cs[r] in 0.43f..0.68f && (cs[r + 1] - cs[r]) <= 0.05f) {
-                        hasPlateau = true
+                    if (r >= 1 && head[r] < 0.80f && head[r + 1] < head[r] - 0.08f) {
+                        hasPinch = true
+                    }
+                    if (head[r] in 0.34f..0.68f) {
+                        if ((head[r + 2] - head[r]) <= 0.085f) {
+                            hasPlateau = true
+                        } else if (head.size <= 11 && (head[r + 1] - head[r]) <= 0.045f && head[0] >= 0.31f) {
+                            hasPlateau = true
+                        }
+                    }
+                }
+                var hasJump = false
+                val jumpLim = min(5, head.size - 1)
+                for (r in 1 until jumpLim) {
+                    if (head[r] in 0.34f..0.58f &&
+                        (head[r] - head[r - 1]) <= 0.12f &&
+                        (head[r + 1] - head[r]) >= 0.27f
+                    ) {
+                        hasJump = true
                         break
                     }
                 }
-                if (cs[0] >= 0.40f || hasPlateau) "C" to 0.94f else "S" to 0.94f
+                var maxDw = 1
+                for (v in dWidths) if (v > maxDw) maxDw = v
+                val dHead = ArrayList<Float>(sh)
+                var dPeakSeen = false
+                for (r in 0 until sh) {
+                    val dw = dWidths[r]
+                    if (dw >= maxDw * 0.75f) dPeakSeen = true
+                    if (dPeakSeen && dw < maxDw * 0.45f && r >= sh * 0.55f) break
+                    if (dw > 0) dHead.add(dw.toFloat() / maxDw)
+                }
+                var tinyClub = false
+                if (head.size <= 8 && dHead.size >= 5) {
+                    val dLim = min(4, dHead.size - 2)
+                    for (r in 1 until dLim) {
+                        if (dHead[r] in 0.36f..0.60f && abs(dHead[r + 1] - dHead[r]) <= 0.04f) {
+                            tinyClub = true
+                            break
+                        }
+                    }
+                }
+                return if (wideTop || hasPlateau || hasPinch || hasJump || tinyClub) {
+                    "C" to 0.94f
+                } else {
+                    "S" to 0.94f
+                }
             } else {
                 val avgTop2 = (spans[0] + spans[min(1, sh - 1)]) / 2f
-                if (avgTop2 >= 0.44f) "C" to 0.85f else "S" to 0.85f
+                return if (avgTop2 >= 0.44f) "C" to 0.85f else "S" to 0.85f
             }
         }
     }
@@ -1639,6 +2016,7 @@ class ScreenScanService : Service() {
         const val ACTION_START = "START_SCAN"
         const val ACTION_STOP = "STOP_SCAN"
         const val ACTION_SCAN_NOW = "SCAN_NOW"
+        const val ACTION_TOGGLE_STRATEGY = "TOGGLE_STRATEGY"
         const val ACTION_STATUS_BROADCAST = "com.capsa.pkvreader.STATUS"
 
         const val EXTRA_RESULT_CODE = "result_code"
@@ -1688,6 +2066,10 @@ class ScreenScanService : Service() {
     private var emptyScanStreak = 0
     @Volatile private var lastKnownScanSeq = -1
     @Volatile private var lastKnownResetSeq = -1
+    @Volatile private var lastKnownIndukSeq = -1
+    @Volatile private var lastKnownStrategyRev = ""
+    @Volatile private var currentKingSlot = ""
+    @Volatile private var latestStrategyJson: JSONObject? = null
     private val isScanning = AtomicBoolean(false)
     @Volatile private var isPausedByUser = false
 
@@ -1695,6 +2077,8 @@ class ScreenScanService : Service() {
     private var floatingCoinView: TextView? = null
     private var floatingCoinParams: WindowManager.LayoutParams? = null
     private var coinBgDrawable: GradientDrawable? = null
+    private var strategyPanelView: LinearLayout? = null
+    private var strategyPanelParams: WindowManager.LayoutParams? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -1720,6 +2104,20 @@ class ScreenScanService : Service() {
                 updateFloatingCoin(lastCardsCount)
                 if (!isScanning.get()) {
                     captureAndSendFrame(force = true, manualTap = true)
+                }
+                return START_STICKY
+            }
+            ACTION_TOGGLE_STRATEGY -> {
+                mainHandler.post {
+                    if (strategyPanelView != null) {
+                        removeStrategyPanelImmediate()
+                    } else {
+                        val cached = latestStrategyJson
+                        if (cached != null) {
+                            showStrategyPanel(cached)
+                        }
+                        triggerExecutor.execute { fetchAndShowStrategy(openPanel = true) }
+                    }
                 }
                 return START_STICKY
             }
@@ -1848,16 +2246,27 @@ class ScreenScanService : Service() {
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             mainHandler.removeCallbacks(longPressRunnable)
                             if (!moved && !longPressHandled && SystemClock.uptimeMillis() - downAt < 550L) {
-                                isPausedByUser = false
-                                roundLocked = false
-                                rotationLocked = false
-                                emptyScanStreak = 0
-                                prevThumb = null
-                                pendingRetryCards = null
-                                if (lastCardsCount < 13) {
-                                    coin.text = "${slot.uppercase()}\nPKV"
+                                val hasReadyStrategy = roundLocked && lastCardsCount >= 13 &&
+                                    (latestStrategyJson != null || lastKnownIndukSeq > 0)
+                                if (hasReadyStrategy) {
+                                    if (strategyPanelView != null) {
+                                        removeStrategyPanelImmediate()
+                                    } else {
+                                        latestStrategyJson?.let { showStrategyPanel(it) }
+                                        triggerExecutor.execute { fetchAndShowStrategy(openPanel = true) }
+                                    }
+                                } else {
+                                    isPausedByUser = false
+                                    roundLocked = false
+                                    rotationLocked = false
+                                    emptyScanStreak = 0
+                                    prevThumb = null
+                                    pendingRetryCards = null
+                                    if (lastCardsCount < 13) {
+                                        coin.text = "${slot.uppercase()}\nSCAN"
+                                    }
+                                    captureAndSendFrame(force = true, manualTap = true)
                                 }
-                                captureAndSendFrame(force = true, manualTap = true)
                             }
                             true
                         }
@@ -1877,6 +2286,8 @@ class ScreenScanService : Service() {
     private fun updateFloatingCoin(cardCount: Int, pendingSync: Boolean = false) {
         val coin = floatingCoinView ?: return
         val bg = coinBgDrawable ?: return
+        val isKing = currentKingSlot.equals(slot, ignoreCase = true)
+        val hasInduk = latestStrategyJson?.optBoolean("hasInduk", false) == true
         val applyUi = {
             when {
                 isPausedByUser -> {
@@ -1888,6 +2299,16 @@ class ScreenScanService : Service() {
                     coin.text = "${slot.uppercase()}\n13..."
                     bg.setColor(Color.parseColor("#D97706"))
                     bg.setStroke(dp(2), Color.parseColor("#FDE68A"))
+                }
+                isKing && cardCount >= 13 -> {
+                    coin.text = "RAJA\n${slot.uppercase()}"
+                    bg.setColor(Color.parseColor("#B45309"))
+                    bg.setStroke(dp(2), Color.parseColor("#FDE047"))
+                }
+                hasInduk && cardCount >= 13 -> {
+                    coin.text = "${slot.uppercase()}\nSUSUN"
+                    bg.setColor(Color.parseColor("#047857"))
+                    bg.setStroke(dp(2), Color.parseColor("#6EE7B7"))
                 }
                 cardCount >= 13 -> {
                     coin.text = "${slot.uppercase()}\n13/13"
@@ -1927,6 +2348,494 @@ class ScreenScanService : Service() {
         }
     }
 
+    private fun removeStrategyPanelImmediate() {
+        val panel = strategyPanelView
+        val wm = windowManager
+        strategyPanelView = null
+        if (panel != null && wm != null) {
+            try {
+                wm.removeView(panel)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cardArrayToList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i).trim()
+            if (v.isNotEmpty()) out.add(v)
+        }
+        return out
+    }
+
+    private fun formatColoredCards(cards: List<String>): SpannableStringBuilder {
+        val ssb = SpannableStringBuilder()
+        cards.forEachIndexed { idx, raw ->
+            if (idx > 0) ssb.append(" ")
+            val token = raw.trim().uppercase()
+            val suit = token.lastOrNull() ?: ' '
+            val rank = if (token.length >= 2) token.dropLast(1) else token
+            val suitSym = when (suit) {
+                'S' -> "♠"
+                'H' -> "♥"
+                'D' -> "♦"
+                'C' -> "♣"
+                else -> suit.toString()
+            }
+            val display = rank + suitSym
+            val start = ssb.length
+            ssb.append(display)
+            val color = if (suit == 'H' || suit == 'D') {
+                Color.parseColor("#FB7185")
+            } else {
+                Color.parseColor("#F8FAFC")
+            }
+            ssb.setSpan(ForegroundColorSpan(color), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return ssb
+    }
+
+    private fun outcomeBadgeText(outcome: String): Pair<String, Int> = when (outcome.uppercase()) {
+        "WIN" -> "MENANG" to Color.parseColor("#34D399")
+        "DRAW" -> "SERI" to Color.parseColor("#FBBF24")
+        else -> "KALAH" to Color.parseColor("#FB7185")
+    }
+
+    private fun showStrategyPanel(data: JSONObject) {
+        if (!Settings.canDrawOverlays(this)) return
+        mainHandler.post {
+            try {
+                removeStrategyPanelImmediate()
+                val wm = (windowManager ?: getSystemService(WINDOW_SERVICE) as WindowManager).also {
+                    windowManager = it
+                }
+
+                val strat = data.optJSONObject("strategy")
+                val autoSusun = data.optJSONObject("autoSusun")
+                val kingSlot = strat?.optString("kingSlot", "").orEmpty()
+                val isKing = kingSlot.equals(slot, ignoreCase = true)
+                val kingReason = strat?.optString("kingReason", "").orEmpty()
+                val myPlayer = strat?.optJSONObject("players")?.optJSONObject(slot)
+                val indukObj = strat?.optJSONObject("induk")
+
+                val panelBg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#EB0D1A15"))
+                    setStroke(dp(2), Color.parseColor(if (isKing) "#FACC15" else "#10B981"))
+                }
+
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = panelBg
+                    setPadding(dp(11), dp(10), dp(11), dp(10))
+                    elevation = 18f
+                }
+
+                val header = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(2), dp(2), dp(2), dp(6))
+                }
+
+                val titleTv = TextView(this).apply {
+                    text = when {
+                        isKing -> "RAJA PKV: KAMU (${slot.uppercase()})"
+                        kingSlot.isNotEmpty() -> "RAJA PKV: ${kingSlot.uppercase()} · Kamu ${slot.uppercase()}"
+                        else -> "SUSUN OTOMATIS ${slot.uppercase()}"
+                    }
+                    setTextColor(Color.parseColor(if (isKing) "#FDE047" else "#6EE7B7"))
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                header.addView(titleTv)
+
+                val btnRefresh = TextView(this).apply {
+                    text = "Segarkan"
+                    setTextColor(Color.parseColor("#E2E8F0"))
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(6).toFloat()
+                        setColor(Color.parseColor("#1E293B"))
+                    }
+                    setOnClickListener {
+                        triggerExecutor.execute { fetchAndShowStrategy(openPanel = true) }
+                    }
+                }
+                header.addView(btnRefresh)
+
+                val btnClose = TextView(this).apply {
+                    text = "✕"
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(9), dp(3), dp(9), dp(3))
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    lp.marginStart = dp(6)
+                    layoutParams = lp
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(6).toFloat()
+                        setColor(Color.parseColor("#7F1D1D"))
+                    }
+                    setOnClickListener { removeStrategyPanelImmediate() }
+                }
+                header.addView(btnClose)
+                container.addView(header)
+
+                val dm = resources.displayMetrics
+                val maxScrollH = (dm.heightPixels * 0.54f).toInt().coerceAtLeast(dp(220))
+                val scroll = object : ScrollView(this) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                        val capped = MeasureSpec.makeMeasureSpec(maxScrollH, MeasureSpec.AT_MOST)
+                        super.onMeasure(widthMeasureSpec, capped)
+                    }
+                }
+                val body = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                scroll.addView(body)
+                container.addView(scroll)
+
+                fun addSectionCard(borderColor: String, bgColor: String): LinearLayout {
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(10).toFloat()
+                            setColor(Color.parseColor(bgColor))
+                            setStroke(dp(1), Color.parseColor(borderColor))
+                        }
+                        val lp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        lp.bottomMargin = dp(7)
+                        layoutParams = lp
+                    }
+                    body.addView(box)
+                    return box
+                }
+
+                fun addRowLine(
+                    parent: LinearLayout,
+                    rowLabel: String,
+                    handName: String,
+                    cards: List<String>,
+                    outcome: String? = null
+                ) {
+                    val topLine = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    topLine.addView(TextView(this).apply {
+                        text = "$rowLabel: $handName"
+                        setTextColor(Color.parseColor("#CBD5E1"))
+                        textSize = 11f
+                        setTypeface(null, Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    if (outcome != null && outcome.isNotEmpty()) {
+                        val (badge, col) = outcomeBadgeText(outcome)
+                        topLine.addView(TextView(this).apply {
+                            text = badge
+                            setTextColor(col)
+                            textSize = 10.5f
+                            setTypeface(null, Typeface.BOLD)
+                        })
+                    }
+                    parent.addView(topLine)
+
+                    val cardsTv = TextView(this).apply {
+                        text = formatColoredCards(cards)
+                        textSize = 13.5f
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        val lp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        lp.bottomMargin = dp(4)
+                        layoutParams = lp
+                    }
+                    parent.addView(cardsTv)
+                }
+
+                if (strat != null) {
+                    if (kingReason.isNotEmpty()) {
+                        val banner = addSectionCard(
+                            if (isKing) "#FACC15" else "#334155",
+                            if (isKing) "#3B2F0B" else "#13201B"
+                        )
+                        banner.addView(TextView(this).apply {
+                            text = kingReason
+                            setTextColor(Color.parseColor(if (isKing) "#FEF08A" else "#E2E8F0"))
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                        })
+                    }
+
+                    if (myPlayer != null) {
+                        val myBox = addSectionCard("#10B981", "#0F241D")
+                        myBox.addView(TextView(this).apply {
+                            val sp = myPlayer.optString("specialHand", "")
+                            val sum = myPlayer.optString("summary", "")
+                            text = "SUSUNAN ${slot.uppercase()} (LAWAN INDUK)" +
+                                (if (sp.isNotEmpty()) " · $sp" else "") +
+                                (if (sum.isNotEmpty()) "\n$sum" else "")
+                            setTextColor(Color.parseColor("#6EE7B7"))
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                            val lp = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                            lp.bottomMargin = dp(5)
+                            layoutParams = lp
+                        })
+                        val et = myPlayer.optJSONObject("et")?.optString("name", "-") ?: "-"
+                        val em = myPlayer.optJSONObject("em")?.optString("name", "-") ?: "-"
+                        val eb = myPlayer.optJSONObject("eb")?.optString("name", "-") ?: "-"
+                        addRowLine(myBox, "ATAS (3)", et, cardArrayToList(myPlayer.optJSONArray("top")), myPlayer.optString("topOutcome", ""))
+                        addRowLine(myBox, "TENGAH (5)", em, cardArrayToList(myPlayer.optJSONArray("middle")), myPlayer.optString("middleOutcome", ""))
+                        addRowLine(myBox, "BAWAH (5)", eb, cardArrayToList(myPlayer.optJSONArray("bottom")), myPlayer.optString("bottomOutcome", ""))
+                    } else {
+                        val waitBox = addSectionCard("#D97706", "#23190B")
+                        waitBox.addView(TextView(this).apply {
+                            text = "Kartu ${slot.uppercase()} belum genap 13/13 (baru $lastCardsCount/13). Scan dulu supaya susunan otomatis lawan Induk keluar."
+                            setTextColor(Color.parseColor("#FDE68A"))
+                            textSize = 11.5f
+                        })
+                    }
+
+                    if (indukObj != null) {
+                        val indukBox = addSectionCard("#F59E0B", "#1F1A10")
+                        val isIndukValid = indukObj.optBoolean("valid", true)
+                        val foulText = indukObj.optString("foulReason", "")
+                        indukBox.addView(TextView(this).apply {
+                            text = if (isIndukValid) {
+                                "KARTU INDUK (SUDAH DISUSUN)"
+                            } else {
+                                "KARTU INDUK (FOUL: $foulText)"
+                            }
+                            setTextColor(Color.parseColor(if (isIndukValid) "#FCD34D" else "#FB7185"))
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                            val lp = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                            lp.bottomMargin = dp(5)
+                            layoutParams = lp
+                        })
+                        val iet = indukObj.optJSONObject("et")?.optString("name", "-") ?: "-"
+                        val iem = indukObj.optJSONObject("em")?.optString("name", "-") ?: "-"
+                        val ieb = indukObj.optJSONObject("eb")?.optString("name", "-") ?: "-"
+                        addRowLine(indukBox, "ATAS (3)", iet, cardArrayToList(indukObj.optJSONArray("top")))
+                        addRowLine(indukBox, "TENGAH (5)", iem, cardArrayToList(indukObj.optJSONArray("middle")))
+                        addRowLine(indukBox, "BAWAH (5)", ieb, cardArrayToList(indukObj.optJSONArray("bottom")))
+                    }
+
+                    val rankArr = strat.optJSONArray("ranking")
+                    val playersMap = strat.optJSONObject("players")
+                    if (rankArr != null && rankArr.length() > 0 && playersMap != null) {
+                        val parts = mutableListOf<String>()
+                        for (i in 0 until rankArr.length()) {
+                            val sKey = rankArr.optString(i)
+                            val pObj = playersMap.optJSONObject(sKey)
+                            if (pObj != null) {
+                                val pts = pObj.optInt("netPoints", 0)
+                                val wins = pObj.optInt("wins", 0)
+                                val ptsStr = if (pts >= 0) "+$pts" else "$pts"
+                                val crown = if (sKey == kingSlot) "RAJA " else ""
+                                parts.add("#${i + 1} $crown${sKey.uppercase()} (${wins}/3 · $ptsStr)")
+                            }
+                        }
+                        if (parts.isNotEmpty()) {
+                            val rankBox = addSectionCard("#334155", "#0F172A")
+                            rankBox.addView(TextView(this).apply {
+                                text = parts.joinToString("  |  ")
+                                setTextColor(Color.parseColor("#CBD5E1"))
+                                textSize = 10.5f
+                                setTypeface(null, Typeface.BOLD)
+                            })
+                        }
+                    }
+                } else if (autoSusun != null) {
+                    val autoBox = addSectionCard("#0284C7", "#0C1E2C")
+                    autoBox.addView(TextView(this).apply {
+                        text = "SUSUN OTOMATIS ${slot.uppercase()} (Menunggu susunan Induk)"
+                        setTextColor(Color.parseColor("#7DD3FC"))
+                        textSize = 11.5f
+                        setTypeface(null, Typeface.BOLD)
+                        val lp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        lp.bottomMargin = dp(5)
+                        layoutParams = lp
+                    })
+                    val aet = autoSusun.optJSONObject("et")?.optString("name", "-") ?: "-"
+                    val aem = autoSusun.optJSONObject("em")?.optString("name", "-") ?: "-"
+                    val aeb = autoSusun.optJSONObject("eb")?.optString("name", "-") ?: "-"
+                    addRowLine(autoBox, "ATAS (3)", aet, cardArrayToList(autoSusun.optJSONArray("top")))
+                    addRowLine(autoBox, "TENGAH (5)", aem, cardArrayToList(autoSusun.optJSONArray("middle")))
+                    addRowLine(autoBox, "BAWAH (5)", aeb, cardArrayToList(autoSusun.optJSONArray("bottom")))
+                } else {
+                    val emptyBox = addSectionCard("#475569", "#131F1B")
+                    emptyBox.addView(TextView(this).apply {
+                        text = "Belum ada susunan dari Induk dan kartu ${slot.uppercase()} baru $lastCardsCount/13. Scan 13 kartu dulu atau susun kartu sisa di HP Induk."
+                        setTextColor(Color.parseColor("#CBD5E1"))
+                        textSize = 11.5f
+                    })
+                }
+
+                val footer = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(2), 0, 0)
+                }
+                val btnRescan = TextView(this).apply {
+                    text = "Scan Ulang 13"
+                    setTextColor(Color.parseColor("#0B1310"))
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(Color.parseColor("#F59E0B"))
+                    }
+                    setOnClickListener {
+                        removeStrategyPanelImmediate()
+                        isPausedByUser = false
+                        roundLocked = false
+                        rotationLocked = false
+                        emptyScanStreak = 0
+                        prevThumb = null
+                        pendingRetryCards = null
+                        captureAndSendFrame(force = true, manualTap = true)
+                    }
+                }
+                footer.addView(btnRescan)
+
+                val btnHide = TextView(this).apply {
+                    text = "Tutup"
+                    setTextColor(Color.WHITE)
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    lp.marginStart = dp(8)
+                    layoutParams = lp
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(Color.parseColor("#334155"))
+                    }
+                    setOnClickListener { removeStrategyPanelImmediate() }
+                }
+                footer.addView(btnHide)
+                container.addView(footer)
+
+                val panelW = minOf(dp(344), dm.widthPixels - dp(16))
+                val existingParams = strategyPanelParams
+                val params = WindowManager.LayoutParams(
+                    panelW,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = existingParams?.x ?: dp(8)
+                    y = existingParams?.y ?: dp(70)
+                }
+
+                var startX = 0
+                var startY = 0
+                var touchX = 0f
+                var touchY = 0f
+                header.setOnTouchListener { _, event ->
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            startX = params.x
+                            startY = params.y
+                            touchX = event.rawX
+                            touchY = event.rawY
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            params.x = startX + (event.rawX - touchX).toInt()
+                            params.y = startY + (event.rawY - touchY).toInt()
+                            try {
+                                wm.updateViewLayout(container, params)
+                            } catch (_: Exception) {
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                wm.addView(container, params)
+                strategyPanelView = container
+                strategyPanelParams = params
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun fetchAndShowStrategy(openPanel: Boolean, onlyIfInduk: Boolean = false) {
+        try {
+            val conn = (URL("$baseUrl/api/room/$roomCode/strategy?slot=$slot").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) {
+                    setRequestProperty("Cookie", cookie)
+                }
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val txt = conn.inputStream.bufferedReader().use { it.readText() }
+                val obj = JSONObject(txt)
+                val hasInduk = obj.optBoolean("hasInduk", false)
+                val strat = obj.optJSONObject("strategy")
+                val king = strat?.optString("kingSlot", "").orEmpty()
+                currentKingSlot = king
+                latestStrategyJson = obj
+                updateFloatingCoin(lastCardsCount)
+                if (hasInduk && king.isNotEmpty()) {
+                    mainHandler.post {
+                        val msg = if (king.equals(slot, ignoreCase = true)) {
+                            "KAMU JADI RAJA (${slot.uppercase()})! Lihat panel susunan."
+                        } else {
+                            "Induk disusun · RAJA: ${king.uppercase()}"
+                        }
+                        updateStatus(msg)
+                    }
+                } else if (!hasInduk && onlyIfInduk) {
+                    mainHandler.post { removeStrategyPanelImmediate() }
+                }
+                if (openPanel && (!onlyIfInduk || hasInduk)) {
+                    showStrategyPanel(obj)
+                }
+            }
+            conn.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startForegroundWithNotif(contentText: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -1951,6 +2860,11 @@ class ScreenScanService : Service() {
             Intent(this, ScreenScanService::class.java).apply { action = ACTION_SCAN_NOW },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val toggleStrategyIntent = PendingIntent.getService(
+            this, 13,
+            Intent(this, ScreenScanService::class.java).apply { action = ACTION_TOGGLE_STRATEGY },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val stopIntent = PendingIntent.getService(
             this, 12,
             Intent(this, ScreenScanService::class.java).apply { action = ACTION_STOP },
@@ -1963,6 +2877,7 @@ class ScreenScanService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan PKV", scanNowIntent)
+            .addAction(android.R.drawable.ic_menu_view, "Susun & Raja", toggleStrategyIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .build()
     }
@@ -2062,6 +2977,8 @@ class ScreenScanService : Service() {
         triggerPollingActive = true
         lastKnownScanSeq = -1
         lastKnownResetSeq = -1
+        lastKnownIndukSeq = -1
+        lastKnownStrategyRev = ""
         triggerExecutor.execute {
             while (triggerPollingActive && !Thread.currentThread().isInterrupted) {
                 try {
@@ -2081,10 +2998,16 @@ class ScreenScanService : Service() {
                         val obj = JSONObject(txt)
                         val sSeq = obj.optInt("scanSeq", 0)
                         val rSeq = obj.optInt("resetSeq", 0)
+                        val iSeq = obj.optInt("indukSeq", 0)
+                        val sRev = obj.optString("strategyRev", "")
                         if (lastKnownResetSeq == -1) {
                             lastKnownResetSeq = rSeq
                         } else if (rSeq != lastKnownResetSeq) {
                             lastKnownResetSeq = rSeq
+                            lastKnownIndukSeq = iSeq
+                            lastKnownStrategyRev = sRev
+                            currentKingSlot = ""
+                            latestStrategyJson = null
                             roundGeneration.incrementAndGet()
                             roundLocked = false
                             rotationLocked = false
@@ -2097,8 +3020,27 @@ class ScreenScanService : Service() {
                             prevThumb = null
                             updateFloatingCoin(0)
                             mainHandler.post {
+                                removeStrategyPanelImmediate()
                                 updateStatus("Meja di-reset, siap ronde PKV baru ($slot)")
                             }
+                        }
+                        if (lastKnownIndukSeq == -1) {
+                            lastKnownIndukSeq = iSeq
+                            lastKnownStrategyRev = sRev
+                            if (iSeq > 0) {
+                                fetchAndShowStrategy(openPanel = lastCardsCount >= 13, onlyIfInduk = true)
+                            }
+                        } else if (iSeq > 0 && (iSeq != lastKnownIndukSeq || (lastCardsCount >= 13 && sRev.isNotEmpty() && sRev != lastKnownStrategyRev))) {
+                            lastKnownIndukSeq = iSeq
+                            lastKnownStrategyRev = sRev
+                            fetchAndShowStrategy(openPanel = true, onlyIfInduk = true)
+                        } else if (iSeq == 0 && lastKnownIndukSeq > 0) {
+                            lastKnownIndukSeq = 0
+                            lastKnownStrategyRev = sRev
+                            currentKingSlot = ""
+                            latestStrategyJson = null
+                            updateFloatingCoin(lastCardsCount)
+                            mainHandler.post { removeStrategyPanelImmediate() }
                         }
                         if (lastKnownScanSeq == -1) {
                             lastKnownScanSeq = sSeq
@@ -2555,9 +3497,14 @@ class ScreenScanService : Service() {
         roundGeneration.incrementAndGet()
         pendingRetryCards = null
         lastSyncedFullCards = emptyList()
+        currentKingSlot = ""
+        latestStrategyJson = null
         pollRunnable?.let { mainHandler.removeCallbacks(it) }
         pollRunnable = null
-        mainHandler.post { removeFloatingCoinImmediate() }
+        mainHandler.post {
+            removeFloatingCoinImmediate()
+            removeStrategyPanelImmediate()
+        }
         synchronized(captureLock) {
             cachedScreenBmp?.recycle()
             cachedScreenBmp = null
