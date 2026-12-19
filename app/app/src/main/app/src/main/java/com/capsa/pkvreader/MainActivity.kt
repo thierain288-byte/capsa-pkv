@@ -1,6 +1,8 @@
 package com.capsa.pkvreader
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.Activity
 import android.app.Dialog
 import android.app.Notification
@@ -21,6 +23,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -50,6 +53,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -59,6 +63,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -107,6 +112,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rgTrigger: RadioGroup
     private lateinit var rbTriggerDisplay: RadioButton
     private lateinit var rbTriggerAuto: RadioButton
+    private lateinit var rgTableMode: RadioGroup
+    private lateinit var rbModeLawan: RadioButton
+    private lateinit var rbModeSeri: RadioButton
+    private lateinit var cbAutoArrange: CheckBox
     private lateinit var tvAuthBadge: TextView
     private lateinit var tvStatus: TextView
     private lateinit var btnStart: Button
@@ -159,8 +168,10 @@ class MainActivity : AppCompatActivity() {
             val slot = selectedRole()
             val engine = selectedEngine()
             val triggerMode = selectedTriggerMode()
+            val tableMode = selectedTableMode()
+            val autoArrange = cbAutoArrange.isChecked
 
-            savePrefs(room, slot, serverUrl, engine, triggerMode)
+            savePrefs(room, slot, serverUrl, engine, triggerMode, tableMode, autoArrange)
 
             val svcIntent = Intent(this, ScreenScanService::class.java).apply {
                 action = ScreenScanService.ACTION_START
@@ -171,11 +182,14 @@ class MainActivity : AppCompatActivity() {
                 putExtra(ScreenScanService.EXTRA_SERVER_URL, serverUrl)
                 putExtra(ScreenScanService.EXTRA_SCAN_ENGINE, engine)
                 putExtra(ScreenScanService.EXTRA_TRIGGER_MODE, triggerMode)
+                putExtra(ScreenScanService.EXTRA_TABLE_MODE, tableMode)
+                putExtra(ScreenScanService.EXTRA_AUTO_ARRANGE, autoArrange)
             }
             ContextCompat.startForegroundService(this, svcIntent)
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
-            val trigLabel = if (triggerMode == "display") "Tekan DISPLAY Induk" else "Otomatis"
-            tvStatus.text = "Aktif PKV ($slot · $room · $engineLabel · $trigLabel). Buka aplikasi PKV Games!"
+            val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
+            val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
+            tvStatus.text = "Aktif PKV v2.2 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -204,13 +218,26 @@ class MainActivity : AppCompatActivity() {
     private fun selectedTriggerMode(): String =
         if (rgTrigger.checkedRadioButtonId == rbTriggerDisplay.id) "display" else "auto"
 
-    private fun savePrefs(room: String, role: String, serverUrl: String, engine: String, triggerMode: String) {
+    private fun selectedTableMode(): String =
+        if (rgTableMode.checkedRadioButtonId == rbModeSeri.id) "seri" else "lawan"
+
+    private fun savePrefs(
+        room: String,
+        role: String,
+        serverUrl: String,
+        engine: String,
+        triggerMode: String,
+        tableMode: String,
+        autoArrange: Boolean
+    ) {
         getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit()
             .putString("room", room)
             .putString("slot", role)
             .putString("serverUrl", serverUrl)
             .putString("engine", engine)
             .putString("triggerMode", triggerMode)
+            .putString("tableMode", tableMode)
+            .putBoolean("autoArrange", autoArrange)
             .apply()
     }
 
@@ -255,13 +282,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.0 (Khusus PKV Games)"
+            text = "PKV Capsa 4 HP · v2.2 (Mode Seri + Susun Otomatis)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Kalibrasi 52 kartu PKV Portrait + Panel Susun & Raja — Terpisah dari Beta39 v3.8"
+            text = "Kalibrasi 52 kartu PKV + Susun Otomatis + Mode Seri Tim (0-0-0) · Terpisah dari Gaple"
             setTextColor(Color.parseColor("#38BDF8"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -313,6 +340,61 @@ class MainActivity : AppCompatActivity() {
             addView(rbTriggerDisplay)
         }
         root.addView(rgTrigger)
+
+        root.addView(label("Mode Meja Tim (Sinkron 1 Ketuk Semua HP):"))
+        rbModeLawan = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "LAWAN (Normal · Pakai Susunan Induk / Terbaik)"
+            setTextColor(Color.WHITE)
+        }
+        rbModeSeri = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "SERI (Tim Tanpa Lawan · Target 0-0-0 + Jeda OK)"
+            setTextColor(Color.parseColor("#C4B5FD"))
+            setTypeface(null, Typeface.BOLD)
+        }
+        rgTableMode = RadioGroup(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(rbModeLawan)
+            addView(rbModeSeri)
+        }
+        root.addView(rgTableMode)
+
+        cbAutoArrange = CheckBox(this).apply {
+            text = "Susun Otomatis 13 Kartu & Tap OK (Jeda Alami P1→P2→P3)"
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            isChecked = true
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(8)
+            layoutParams = lp
+        }
+        root.addView(cbAutoArrange)
+
+        val btnAccessibility = Button(this).apply {
+            text = "AKTIFKAN IZIN AKSESIBILITAS (SUSUN OTOMATIS)"
+            setBackgroundColor(Color.parseColor("#4F46E5"))
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            textSize = 12f
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+            lp.topMargin = dp(8)
+            layoutParams = lp
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Pilih 'PKV Capsa 4HP' lalu aktifkan Sakelar Aksesibilitas",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Buka Pengaturan > Aksesibilitas secara manual", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        root.addView(btnAccessibility)
 
         root.addView(label("URL Server Sinkron:"))
         etServerUrl = EditText(this).apply {
@@ -400,6 +482,11 @@ class MainActivity : AppCompatActivity() {
             "display" -> rgTrigger.check(rbTriggerDisplay.id)
             else -> rgTrigger.check(rbTriggerAuto.id)
         }
+        when (prefs.getString("tableMode", "lawan")) {
+            "seri" -> rgTableMode.check(rbModeSeri.id)
+            else -> rgTableMode.check(rbModeLawan.id)
+        }
+        cbAutoArrange.isChecked = prefs.getBoolean("autoArrange", true)
         activeEngineMode = selectedEngine()
 
         rgEngine.setOnCheckedChangeListener { _, _ ->
@@ -418,7 +505,16 @@ class MainActivity : AppCompatActivity() {
             val serverUrl = currentServerUrl()
             val engine = selectedEngine()
             val triggerMode = selectedTriggerMode()
-            savePrefs(room, role, serverUrl, engine, triggerMode)
+            val tableMode = selectedTableMode()
+            val autoArrange = cbAutoArrange.isChecked
+            savePrefs(room, role, serverUrl, engine, triggerMode, tableMode, autoArrange)
+            if (autoArrange && role != "induk" && !PkvAutoTapService.isReady()) {
+                Toast.makeText(
+                    this,
+                    "Tips: Aktifkan Izin Aksesibilitas agar Susun Otomatis bisa tap 13 kartu & OK!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
 
             if (role == "induk") {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -946,6 +1042,96 @@ class MainActivity : AppCompatActivity() {
     private fun requestScreenCapture() {
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+}
+
+class PkvAutoTapService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        var instance: PkvAutoTapService? = null
+            private set
+
+        @Volatile
+        var lastError: String = ""
+            private set
+
+        fun isReady(): Boolean = instance != null
+
+        fun tap(x: Float, y: Float, durationMs: Long = 105L): Boolean {
+            val svc = instance ?: run {
+                lastError = "Aksesibilitas belum aktif"
+                return false
+            }
+            return svc.performTap(x, y, durationMs)
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        lastError = ""
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    }
+
+    override fun onInterrupt() {
+    }
+
+    override fun onDestroy() {
+        if (instance === this) {
+            instance = null
+        }
+        super.onDestroy()
+    }
+
+    private fun performTap(x: Float, y: Float, durationMs: Long = 105L): Boolean {
+        val sx = x.coerceAtLeast(4f)
+        val sy = y.coerceAtLeast(4f)
+        val path = Path().apply { moveTo(sx, sy) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(65L, 220L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        val dispatchBlock = Runnable {
+            try {
+                val started = dispatchGesture(gesture, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        ok = true
+                        lastError = ""
+                        latch.countDown()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        ok = false
+                        lastError = "onCancelled"
+                        latch.countDown()
+                    }
+                }, mainHandler)
+                if (!started) {
+                    lastError = "dispatchGesture=false"
+                    latch.countDown()
+                }
+            } catch (e: Exception) {
+                lastError = e.message ?: "dispatchException"
+                latch.countDown()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dispatchBlock.run()
+        } else {
+            mainHandler.post(dispatchBlock)
+        }
+        try {
+            if (!latch.await(1000L, TimeUnit.MILLISECONDS)) {
+                lastError = "timeout"
+            }
+        } catch (_: InterruptedException) {
+        }
+        return ok
     }
 }
 
@@ -2152,6 +2338,175 @@ object LocalCardReader {
         }
         return out.keys.take(maxCards)
     }
+
+    // PKV v2.2 Auto-Arrange helper: read the 1-row 13-card strip (y = 0.60..0.73) with exact screen tap boxes
+    private fun detectPkvBottomStripBoxes(pixels: IntArray, w: Int, h: Int, relaxedWhite: Boolean): List<Rect> {
+        val y0 = (h * 0.585f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.740f).toInt().coerceIn(y0, h - 1)
+        val x0 = (w * 0.01f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.99f).toInt().coerceIn(x0, w - 1)
+
+        val minBandWhite = max(48, (w * 0.40f).toInt()) / 2
+        var topBand = -1
+        var botBand = -1
+        for (y in y0..y1) {
+            val off = y * w
+            var c = 0
+            var x = x0
+            while (x <= x1) {
+                if (isCardFaceWhite(pixels[off + x], relaxedWhite)) c += 1
+                x += 2
+            }
+            if (c >= minBandWhite) {
+                if (topBand == -1) topBand = y
+                botBand = y
+            }
+        }
+        if (topBand == -1 || botBand - topBand < max(24, (h * 0.045f).toInt())) return emptyList()
+
+        val ch = botBand - topBand + 1
+        val minColWhite = max(6, (ch * 0.25f).toInt())
+        var leftEdge = -1
+        var rightEdge = -1
+        val colWhites = IntArray(w)
+        for (x in x0..x1) {
+            var c = 0
+            for (y in topBand..botBand) {
+                if (isCardFaceWhite(pixels[y * w + x], relaxedWhite)) c += 1
+            }
+            colWhites[x] = c
+            if (c >= minColWhite) {
+                if (leftEdge == -1) leftEdge = x
+                rightEdge = x
+            }
+        }
+        if (leftEdge == -1 || rightEdge - leftEdge < (w * 0.55f).toInt()) return emptyList()
+
+        val totalW = rightEdge - leftEdge + 1
+        val step = totalW.toFloat() / 13f
+        val boxes = mutableListOf<Rect>()
+        for (i in 0 until 13) {
+            val sx = (leftEdge + i * step).toInt().coerceIn(0, w - 1)
+            val ex = (leftEdge + (i + 1) * step - 1f).toInt().coerceIn(sx, w - 1)
+            boxes.add(Rect(sx, topBand, ex, botBand))
+        }
+        return boxes
+    }
+
+    private fun readBoxesIntoCardPairs(
+        bmp: Bitmap,
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        cards: List<Rect>,
+        relaxedWhite: Boolean
+    ): List<Pair<String, Rect>> {
+        val slots = mutableListOf<PkvCardSlot>()
+        val bgLums = IntArray(cards.size) { 240 }
+        for ((idx, cardBox) in cards.withIndex()) {
+            val bgLum = if (relaxedWhite) estimateCardWhiteLum(pixels, w, h, cardBox) else 240
+            bgLums[idx] = bgLum
+            val rbox = extractPkvRankBox(pixels, w, h, cardBox, bgLum) ?: continue
+            val bw = rbox.width() + 1
+            val bh = rbox.height() + 1
+            val ratio = bw.toFloat() / max(1, bh)
+            val bm = extractRankBitmap10x14(pixels, w, rbox, bgLum)
+            val ranked = classifyPkvRank(bm, ratio)
+            var topRk = ranked[0].rank
+            var topSc = ranked[0].score
+            val secRk = ranked.getOrNull(1)?.rank ?: topRk
+            val secSc = ranked.getOrNull(1)?.score ?: 0f
+
+            if (topSc < 0.62f) {
+                val ocrRk = ocrZoomedSingleCardRank(bmp, cardBox)
+                if (ocrRk != null) {
+                    topRk = ocrRk
+                    topSc = max(topSc, 0.80f)
+                }
+            }
+
+            val suitRes = extractPkvSuit(pixels, w, h, cardBox, rbox, topRk, bgLum)
+                ?: extractPkvSuit(pixels, w, h, cardBox, rbox, secRk, bgLum)
+                ?: continue
+            slots.add(
+                PkvCardSlot(
+                    index = idx,
+                    box = cardBox,
+                    rankBox = rbox,
+                    topRank = topRk,
+                    topScore = topSc,
+                    secondRank = secRk,
+                    secondScore = secSc,
+                    suit = suitRes.first,
+                    suitConf = suitRes.second
+                )
+            )
+        }
+        if (slots.isEmpty()) return emptyList()
+
+        val chosenCodes = Array(slots.size) { i -> slots[i].topRank + slots[i].suit }
+        val used = linkedMapOf<String, Int>()
+        for (i in slots.indices) {
+            val code = chosenCodes[i]
+            val prevIdx = used[code]
+            if (prevIdx == null) {
+                used[code] = i
+            } else {
+                val prev = slots[prevIdx]
+                val cur = slots[i]
+                val altCurSuit = extractPkvSuit(pixels, w, h, cur.box, cur.rankBox, cur.secondRank, bgLums[cur.index])?.first ?: cur.suit
+                val altCur = cur.secondRank + altCurSuit
+                val altPrevSuit = extractPkvSuit(pixels, w, h, prev.box, prev.rankBox, prev.secondRank, bgLums[prev.index])?.first ?: prev.suit
+                val altPrev = prev.secondRank + altPrevSuit
+                if (cur.topScore < prev.topScore && cur.secondScore >= 0.55f && !used.containsKey(altCur)) {
+                    chosenCodes[i] = altCur
+                    used[altCur] = i
+                } else if (prev.secondScore >= 0.55f && !used.containsKey(altPrev)) {
+                    chosenCodes[prevIdx] = altPrev
+                    used[altPrev] = prevIdx
+                    used[code] = i
+                }
+            }
+        }
+        val out = mutableListOf<Pair<String, Rect>>()
+        val seen = mutableSetOf<String>()
+        for (i in slots.indices) {
+            val c = chosenCodes[i]
+            if (seen.add(c)) {
+                out.add(c to slots[i].box)
+            }
+        }
+        return out
+    }
+
+    fun recognizeCardsWithBoxes(bmp: Bitmap): List<Pair<String, Rect>> {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 240 || h < 360) return emptyList()
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val stripBoxesStrict = detectPkvBottomStripBoxes(pixels, w, h, relaxedWhite = false)
+        if (stripBoxesStrict.size == 13) {
+            val res = readBoxesIntoCardPairs(bmp, pixels, w, h, stripBoxesStrict, relaxedWhite = false)
+            if (res.size >= 11) return res
+        }
+        val stripBoxesRelaxed = detectPkvBottomStripBoxes(pixels, w, h, relaxedWhite = true)
+        if (stripBoxesRelaxed.size == 13) {
+            val res = readBoxesIntoCardPairs(bmp, pixels, w, h, stripBoxesRelaxed, relaxedWhite = true)
+            if (res.size >= 11) return res
+        }
+        val handStrict = detectPkvHandBoxes(pixels, w, h, relaxedWhite = false)
+        if (handStrict.size >= 11) {
+            val res = readBoxesIntoCardPairs(bmp, pixels, w, h, handStrict, relaxedWhite = false)
+            if (res.size >= 11) return res
+        }
+        val handRelaxed = detectPkvHandBoxes(pixels, w, h, relaxedWhite = true)
+        if (handRelaxed.size >= 11) {
+            return readBoxesIntoCardPairs(bmp, pixels, w, h, handRelaxed, relaxedWhite = true)
+        }
+        return emptyList()
+    }
 }
 
 class ScreenScanService : Service() {
@@ -2162,6 +2517,8 @@ class ScreenScanService : Service() {
         const val ACTION_STOP = "STOP_SCAN"
         const val ACTION_SCAN_NOW = "SCAN_NOW"
         const val ACTION_TOGGLE_STRATEGY = "TOGGLE_STRATEGY"
+        const val ACTION_TOGGLE_MODE = "TOGGLE_MODE"
+        const val ACTION_TOGGLE_AUTO = "TOGGLE_AUTO"
         const val ACTION_STATUS_BROADCAST = "com.capsa.pkvreader.STATUS"
 
         const val EXTRA_RESULT_CODE = "result_code"
@@ -2171,6 +2528,8 @@ class ScreenScanService : Service() {
         const val EXTRA_SERVER_URL = "server_url"
         const val EXTRA_SCAN_ENGINE = "scan_engine"
         const val EXTRA_TRIGGER_MODE = "trigger_mode"
+        const val EXTRA_TABLE_MODE = "table_mode"
+        const val EXTRA_AUTO_ARRANGE = "auto_arrange"
         const val EXTRA_STATUS_MSG = "status_msg"
 
         private const val CHANNEL_ID = "capsa_pkv_screen_scan"
@@ -2188,6 +2547,16 @@ class ScreenScanService : Service() {
     private var slot = "p1"
     private var scanEngine = "local"
     @Volatile private var triggerMode = "auto"
+    @Volatile private var tableMode = "lawan"
+    @Volatile private var autoArrangeEnabled = true
+    @Volatile private var lastKnownModeSeq = -1
+    @Volatile private var lastSeriResultSummary = ""
+    @Volatile private var lastSeriExactZero = false
+    @Volatile private var latestSeriJson: JSONObject? = null
+    @Volatile private var lastArrangedRoundKey = ""
+    @Volatile private var lastSeriPollAt = 0L
+    @Volatile private var seriSyncStartedAt = 0L
+    private val isArranging = AtomicBoolean(false)
 
     private var capWidth = 720
     private var capHeight = 1280
@@ -2232,6 +2601,7 @@ class ScreenScanService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val triggerExecutor = Executors.newSingleThreadExecutor()
+    private val arrangeExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var triggerPollingActive = false
     private var pollRunnable: Runnable? = null
 
@@ -2273,12 +2643,37 @@ class ScreenScanService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_TOGGLE_MODE -> {
+                val nextMode = if (tableMode == "seri") "lawan" else "seri"
+                tableMode = nextMode
+                lastArrangedRoundKey = ""
+                getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", nextMode).apply()
+                updateFloatingCoin(lastCardsCount)
+                triggerExecutor.execute { postSeriMode(nextMode) }
+                mainHandler.post {
+                    updateStatus(if (nextMode == "seri") "Mode diubah ke SERI (Tim 0-0-0 sinkron semua HP)" else "Mode diubah ke LAWAN (Normal)")
+                }
+                return START_STICKY
+            }
+            ACTION_TOGGLE_AUTO -> {
+                autoArrangeEnabled = !autoArrangeEnabled
+                lastArrangedRoundKey = ""
+                getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putBoolean("autoArrange", autoArrangeEnabled).apply()
+                updateFloatingCoin(lastCardsCount)
+                mainHandler.post {
+                    updateStatus(if (autoArrangeEnabled) "Susun Otomatis PKV: AKTIF" else "Susun Otomatis PKV: NONAKTIF")
+                }
+                return START_STICKY
+            }
             ACTION_START -> {
                 roomCode = intent.getStringExtra(EXTRA_ROOM_CODE) ?: "5396"
                 slot = intent.getStringExtra(EXTRA_SLOT) ?: "p1"
                 scanEngine = intent.getStringExtra(EXTRA_SCAN_ENGINE) ?: "local"
                 triggerMode = intent.getStringExtra(EXTRA_TRIGGER_MODE) ?: "auto"
+                tableMode = intent.getStringExtra(EXTRA_TABLE_MODE) ?: "lawan"
+                autoArrangeEnabled = intent.getBooleanExtra(EXTRA_AUTO_ARRANGE, true)
                 baseUrl = (intent.getStringExtra(EXTRA_SERVER_URL) ?: DEFAULT_BASE_URL).trimEnd('/')
+                triggerExecutor.execute { postSeriMode(tableMode) }
 
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2450,6 +2845,18 @@ class ScreenScanService : Service() {
                     bg.setColor(Color.parseColor("#475569"))
                     bg.setStroke(dp(2), Color.parseColor("#CBD5E1"))
                 }
+                tableMode == "seri" -> {
+                    val line2 = when {
+                        isArranging.get() -> "SUSUN"
+                        lastSeriExactZero && cardCount >= 13 -> "SERI 0"
+                        cardCount >= 13 -> "SERI 13"
+                        cardCount > 0 -> "SERI $cardCount"
+                        else -> "SERI"
+                    }
+                    coin.text = "${slot.uppercase()}\n$line2"
+                    bg.setColor(Color.parseColor("#6D28D9"))
+                    bg.setStroke(dp(2), Color.parseColor(if (lastSeriExactZero) "#6EE7B7" else "#DDD6FE"))
+                }
                 pendingSync && cardCount >= 13 -> {
                     coin.text = "${slot.uppercase()}\n13..."
                     bg.setColor(Color.parseColor("#D97706"))
@@ -2597,11 +3004,12 @@ class ScreenScanService : Service() {
 
                 val titleTv = TextView(this).apply {
                     text = when {
+                        tableMode == "seri" -> "MODE SERI · ${slot.uppercase()} (0-0-0)"
                         isKing -> "RAJA PKV: KAMU (${slot.uppercase()})"
                         kingSlot.isNotEmpty() -> "RAJA PKV: ${kingSlot.uppercase()} · Kamu ${slot.uppercase()}"
                         else -> "SUSUN OTOMATIS ${slot.uppercase()}"
                     }
-                    setTextColor(Color.parseColor(if (isKing) "#FDE047" else "#6EE7B7"))
+                    setTextColor(Color.parseColor(if (tableMode == "seri") "#DDD6FE" else if (isKing) "#FDE047" else "#6EE7B7"))
                     textSize = 13f
                     setTypeface(null, Typeface.BOLD)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -2644,6 +3052,59 @@ class ScreenScanService : Service() {
                 }
                 header.addView(btnClose)
                 container.addView(header)
+
+                // Quick 1-tap controls synced across all 3-4 PKV phones
+                val toggleBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 0, 0, dp(7))
+                }
+                val btnModeToggle = TextView(this).apply {
+                    text = if (tableMode == "seri") "MODE: SERI 0-0-0" else "MODE: LAWAN"
+                    setTextColor(Color.WHITE)
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(7).toFloat()
+                        setColor(Color.parseColor(if (tableMode == "seri") "#6D28D9" else "#0284C7"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(5)
+                    }
+                    setOnClickListener {
+                        val next = if (tableMode == "seri") "lawan" else "seri"
+                        tableMode = next
+                        lastArrangedRoundKey = ""
+                        getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", next).apply()
+                        updateFloatingCoin(lastCardsCount)
+                        triggerExecutor.execute { postSeriMode(next) }
+                        showStrategyPanel(data)
+                    }
+                }
+                val btnAutoToggle = TextView(this).apply {
+                    text = if (autoArrangeEnabled) "AUTO: ON" else "AUTO: OFF"
+                    setTextColor(Color.WHITE)
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(7).toFloat()
+                        setColor(Color.parseColor(if (autoArrangeEnabled) "#059669" else "#475569"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+                    setOnClickListener {
+                        autoArrangeEnabled = !autoArrangeEnabled
+                        lastArrangedRoundKey = ""
+                        getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putBoolean("autoArrange", autoArrangeEnabled).apply()
+                        updateFloatingCoin(lastCardsCount)
+                        showStrategyPanel(data)
+                    }
+                }
+                toggleBar.addView(btnModeToggle)
+                toggleBar.addView(btnAutoToggle)
+                container.addView(toggleBar)
 
                 val dm = resources.displayMetrics
                 val maxScrollH = (dm.heightPixels * 0.54f).toInt().coerceAtLeast(dp(220))
@@ -3020,6 +3481,11 @@ class ScreenScanService : Service() {
             Intent(this, ScreenScanService::class.java).apply { action = ACTION_TOGGLE_STRATEGY },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val toggleModeIntent = PendingIntent.getService(
+            this, 14,
+            Intent(this, ScreenScanService::class.java).apply { action = ACTION_TOGGLE_MODE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val stopIntent = PendingIntent.getService(
             this, 12,
             Intent(this, ScreenScanService::class.java).apply { action = ACTION_STOP },
@@ -3028,11 +3494,11 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV 4HP · $slot ($roomCode)")
+            .setContentTitle("PKV v2.2 · $slot ($roomCode) · ${tableMode.uppercase()}")
             .setContentText(text)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_search, "Scan PKV", scanNowIntent)
-            .addAction(android.R.drawable.ic_menu_view, "Susun & Raja", toggleStrategyIntent)
+            .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
+            .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke SERI", toggleModeIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .build()
     }
@@ -3163,6 +3629,8 @@ class ScreenScanService : Service() {
                             lastKnownStrategyRev = sRev
                             currentKingSlot = ""
                             latestStrategyJson = null
+                            lastArrangedRoundKey = ""
+                            seriSyncStartedAt = 0L
                             roundGeneration.incrementAndGet()
                             val prevRoundCards = when {
                                 lastSyncedFullCards.isNotEmpty() -> lastSyncedFullCards.toSet()
@@ -3228,11 +3696,253 @@ class ScreenScanService : Service() {
                     conn.disconnect()
                 } catch (_: Exception) {
                 }
+                val nowPoll = System.currentTimeMillis()
+                if (nowPoll - lastSeriPollAt >= 450L) {
+                    lastSeriPollAt = nowPoll
+                    pollPkvSeriRoom()
+                }
                 try {
                     Thread.sleep(200L)
                 } catch (_: InterruptedException) {
                     break
                 }
+            }
+        }
+    }
+
+    private fun postSeriMode(mode: String) {
+        try {
+            val conn = (URL("$baseUrl/api/pkv/seri/$roomCode/action").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+                doOutput = true
+            }
+            val body = JSONObject().apply {
+                put("type", "mode:set")
+                put("mode", mode)
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            val code = conn.responseCode
+            try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+            } catch (_: Exception) {
+            }
+            conn.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pushCardsToSeriRoom(cards: List<String>) {
+        if (cards.size != 13) return
+        try {
+            val conn = (URL("$baseUrl/api/pkv/seri/$roomCode/action").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+                doOutput = true
+            }
+            val body = JSONObject().apply {
+                put("type", "slot:set")
+                put("slot", slot)
+                put("cards", JSONArray(cards))
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            val code = conn.responseCode
+            try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+            } catch (_: Exception) {
+            }
+            conn.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pollPkvSeriRoom() {
+        try {
+            val conn = (URL("$baseUrl/api/pkv/seri/$roomCode").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 3500
+                readTimeout = 3500
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val txt = conn.inputStream.bufferedReader().use { it.readText() }
+                val obj = JSONObject(txt)
+                latestSeriJson = obj
+                val serverMode = obj.optString("mode", "lawan")
+                val modeSeq = obj.optInt("modeSeq", 0)
+                if (lastKnownModeSeq == -1) {
+                    lastKnownModeSeq = modeSeq
+                } else if (modeSeq != lastKnownModeSeq) {
+                    lastKnownModeSeq = modeSeq
+                    if (serverMode != tableMode) {
+                        tableMode = serverMode
+                        lastArrangedRoundKey = ""
+                        getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
+                        updateFloatingCoin(lastCardsCount)
+                    }
+                } else if (modeSeq > 0 && serverMode != tableMode) {
+                    tableMode = serverMode
+                    lastArrangedRoundKey = ""
+                    updateFloatingCoin(lastCardsCount)
+                }
+
+                val resObj = obj.optJSONObject("result")
+                lastSeriExactZero = resObj?.optBoolean("exactZero", false) == true
+                lastSeriResultSummary = resObj?.optString("summary", "").orEmpty()
+                val fullCount = obj.optInt("fullCount", 0)
+
+                if (autoArrangeEnabled && !isPausedByUser && PkvAutoTapService.isReady() && slot != "induk" && lastSyncedFullCards.size == 13) {
+                    val myHandKey = lastSyncedFullCards.sorted().joinToString(",")
+                    val roundKey = "${tableMode}:${fullCount}:${myHandKey}"
+                    if (tableMode == "seri") {
+                        val myPlan = resObj?.optJSONObject("plans")?.optJSONObject(slot)
+                        if (myPlan != null && fullCount >= 2 && lastArrangedRoundKey != roundKey) {
+                            tryTriggerAutoArrange(myPlan, roundKey, true)
+                        } else if (fullCount == 1) {
+                            if (seriSyncStartedAt == 0L) seriSyncStartedAt = System.currentTimeMillis()
+                            // Safety fallback: never stall past 2.6s if only 1 phone scanned
+                            if (System.currentTimeMillis() - seriSyncStartedAt >= 2600L) {
+                                val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
+                                val fbKey = "seri_fb:${myHandKey}"
+                                if (singlePlan != null && lastArrangedRoundKey != fbKey) {
+                                    tryTriggerAutoArrange(singlePlan, fbKey, false)
+                                }
+                            }
+                        }
+                    } else {
+                        seriSyncStartedAt = 0L
+                        val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
+                        val lawKey = "lawan:${myHandKey}"
+                        if (singlePlan != null && lastArrangedRoundKey != lawKey) {
+                            tryTriggerAutoArrange(singlePlan, lawKey, false)
+                        }
+                    }
+                }
+                updateFloatingCoin(lastCardsCount)
+            }
+            conn.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isRedOkButtonVisible(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        val cx = (w * 0.74f).toInt().coerceIn(4, w - 5)
+        val cy = (h * 0.295f).toInt().coerceIn(4, h - 5)
+        var redHits = 0
+        for (dy in -10..10 step 4) {
+            for (dx in -18..18 step 6) {
+                val p = bmp.getPixel((cx + dx).coerceIn(0, w - 1), (cy + dy).coerceIn(0, h - 1))
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (r > 160 && r - g > 65 && r - b > 65) {
+                    redHits += 1
+                }
+            }
+        }
+        return redHits >= 3
+    }
+
+    private fun tryTriggerAutoArrange(plan: JSONObject, roundKey: String, isSeriPlan: Boolean) {
+        if (!isArranging.compareAndSet(false, true)) return
+        arrangeExecutor.execute {
+            try {
+                if (!PkvAutoTapService.isReady() || isPausedByUser) return@execute
+                val bottom = cardArrayToList(plan.optJSONArray("bottom"))
+                val middle = cardArrayToList(plan.optJSONArray("middle"))
+                val top = cardArrayToList(plan.optJSONArray("top"))
+                if (bottom.size != 5 || middle.size != 5 || top.size != 3) return@execute
+                val tapOrder = bottom + middle + top
+                val readyDelayMs = plan.optLong("readyDelayMs", 1500L).coerceIn(400L, 6500L)
+
+                val bmp = acquireFrameOrCached(useCacheIfEmpty = true) ?: return@execute
+                val bmpW = bmp.width.coerceAtLeast(1)
+                val bmpH = bmp.height.coerceAtLeast(1)
+                val detected = try {
+                    LocalCardReader.recognizeCardsWithBoxes(bmp)
+                } finally {
+                    bmp.recycle()
+                }
+                if (detected.size < 13) return@execute
+
+                val dm = getRealDisplayMetrics()
+                val scaleX = dm.widthPixels.toFloat() / bmpW.toFloat()
+                val scaleY = dm.heightPixels.toFloat() / bmpH.toFloat()
+
+                val boxMap = linkedMapOf<String, Rect>()
+                for ((code, rect) in detected) {
+                    boxMap[code.uppercase()] = rect
+                }
+                // Safety: require EVERY card in the 13-card plan to be matched before tapping
+                val targets = mutableListOf<Pair<Float, Float>>()
+                for (code in tapOrder) {
+                    val r = boxMap[code.uppercase()] ?: return@execute
+                    targets.add((r.exactCenterX() * scaleX) to (r.exactCenterY() * scaleY))
+                }
+
+                lastArrangedRoundKey = roundKey
+                updateFloatingCoin(lastCardsCount)
+                val label = if (isSeriPlan) "SERI" else "AUTO"
+                mainHandler.post {
+                    updateStatus("Menyusun otomatis 13 kartu ($label)...")
+                }
+
+                for ((tx, ty) in targets) {
+                    if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
+                    val ok = PkvAutoTapService.tap(tx, ty, 95L)
+                    if (!ok) return@execute
+                    Thread.sleep(115L)
+                }
+
+                // Staggered natural OK ready timing (P1 -> P2 -> P3 -> main)
+                mainHandler.post {
+                    updateStatus("Kartu tersusun ($label), tunggu jeda siap ${readyDelayMs}ms...")
+                }
+                Thread.sleep(readyDelayMs)
+
+                // Verify red OK button pixel BEFORE tapping OK (never blind-tap!)
+                val checkBmp = acquireFrameOrCached(useCacheIfEmpty = false)
+                val canTapOk = if (checkBmp != null) {
+                    try {
+                        isRedOkButtonVisible(checkBmp)
+                    } finally {
+                        checkBmp.recycle()
+                    }
+                } else false
+
+                if (canTapOk && PkvAutoTapService.isReady() && !isPausedByUser) {
+                    val dm = getRealDisplayMetrics()
+                    val okX = dm.widthPixels * 0.74f
+                    val okY = dm.heightPixels * 0.295f
+                    PkvAutoTapService.tap(okX, okY, 110L)
+                    mainHandler.post {
+                        val extra = if (isSeriPlan && lastSeriResultSummary.isNotEmpty()) " · $lastSeriResultSummary" else ""
+                        updateStatus("Siap! OK ditekan ($label)$extra")
+                    }
+                } else {
+                    mainHandler.post {
+                        updateStatus("13 kartu ter-tap ($label) — cek tombol OK merah secara manual.")
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                isArranging.set(false)
+                updateFloatingCoin(lastCardsCount)
             }
         }
     }
@@ -3405,6 +4115,10 @@ class ScreenScanService : Service() {
                 roundLocked = false
                 rotationLocked = false
                 emptyScanStreak = 0
+                lastArrangedRoundKey = ""
+                seriSyncStartedAt = 0L
+                lastSeriExactZero = false
+                lastSeriResultSummary = ""
                 lastCardsCount = 0
                 lastSentSignature = ""
                 lastSentCardsSet = emptySet()
@@ -3707,6 +4421,10 @@ class ScreenScanService : Service() {
             conn.disconnect()
             throw RuntimeException("Gagal kirim ke kamar (HTTP $code).")
         }
+        conn.disconnect()
+        if (cards.size == 13) {
+            triggerExecutor.execute { pushCardsToSeriRoom(cards) }
+        }
     }
 
     private fun cleanup() {
@@ -3720,6 +4438,12 @@ class ScreenScanService : Service() {
         staticRescanCount = 0
         currentKingSlot = ""
         latestStrategyJson = null
+        latestSeriJson = null
+        lastArrangedRoundKey = ""
+        seriSyncStartedAt = 0L
+        lastSeriExactZero = false
+        lastSeriResultSummary = ""
+        lastKnownModeSeq = -1
         pollRunnable?.let { mainHandler.removeCallbacks(it) }
         pollRunnable = null
         mainHandler.post {
@@ -3740,6 +4464,7 @@ class ScreenScanService : Service() {
 
     override fun onDestroy() {
         cleanup()
+        arrangeExecutor.shutdownNow()
         triggerExecutor.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
