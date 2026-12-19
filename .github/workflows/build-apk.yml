@@ -29,6 +29,24 @@ jobs:
             F=$(find . -maxdepth 14 -name "MainActivity.kt" | head -n 1)
             if [ -n "$F" ]; then mkdir -p app/src/main/java/com/capsa/pkvreader && cp "$F" app/src/main/java/com/capsa/pkvreader/MainActivity.kt; fi
           fi
+          mkdir -p app/src/main/res/xml app/src/main/res/values
+          cat << 'EOF' > app/src/main/res/xml/pkv_accessibility.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canPerformGestures="true"
+              android:description="@string/pkv_acc_desc"
+              android:notificationTimeout="100" />
+          EOF
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">PKV Capsa 4HP</string>
+              <string name="pkv_acc_desc">Susun Otomatis 13 kartu PKV Capsa Susun dan Mode Seri tim (P1/P2/P3).</string>
+          </resources>
+          EOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
