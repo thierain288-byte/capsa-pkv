@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.3 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.4 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -282,7 +282,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.3 (Mode Seri + Susun Otomatis)"
+            text = "PKV Capsa 4 HP · v2.4 (Mode Seri + Susun Otomatis)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -1141,7 +1141,7 @@ class PkvAutoTapService : AccessibilityService() {
             mainHandler.post(dispatchBlock)
         }
         try {
-            if (!latch.await(1000L, TimeUnit.MILLISECONDS)) {
+            if (!latch.await(1400L, TimeUnit.MILLISECONDS)) {
                 lastError = "timeout"
             }
         } catch (_: InterruptedException) {
@@ -2556,9 +2556,7 @@ object LocalCardReader {
                 }
             }
         }
-        if (bestPairs.size >= 11) {
-            return StripReadResult(bestPairs, bestStripBoxes, bestSource)
-        }
+        // Always fall back to 2-row hand detector unless 1-row strip read a full 13/13
         val handStrict = detectPkvHandBoxes(pixels, w, h, relaxedWhite = false)
         if (handStrict.size >= 11) {
             val res = readBoxesIntoCardPairs(bmp, pixels, w, h, handStrict, relaxedWhite = false)
@@ -3638,7 +3636,7 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.3 · $slot ($roomCode) · ${tableMode.uppercase()}")
+            .setContentTitle("PKV v2.4 · $slot ($roomCode) · ${tableMode.uppercase()}")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -4017,7 +4015,7 @@ class ScreenScanService : Service() {
                         }
                     } else {
                         val myHandKey = lastSyncedFullCards.sorted().joinToString(",")
-                        if (lastArrangedHandKey != myHandKey && autoArrangeFailCount < 10 && now - lastAutoArrangeRetryAt >= 900L) {
+                        if (lastArrangedHandKey != myHandKey && autoArrangeFailCount < 25 && now - lastAutoArrangeRetryAt >= 650L) {
                             if (tableMode == "seri") {
                                 if (fullCount >= 3) {
                                     seriWaitFor3StartedAt = 0L
@@ -4093,6 +4091,55 @@ class ScreenScanService : Service() {
         return redHits >= 3
     }
 
+    // Measures remaining bright green countdown bar width fraction (0f..1f) near y = 0.76..0.85
+    private fun getGreenTimerBarFraction(bmp: Bitmap): Float {
+        val w = bmp.width
+        val h = bmp.height
+        val x0 = (w * 0.12f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.88f).toInt().coerceIn(x0, w - 1)
+        val y0 = (h * 0.76f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.85f).toInt().coerceIn(y0, h - 1)
+        var bestRowFrac = 0f
+        var y = y0
+        while (y <= y1) {
+            var greenCols = 0
+            var totalCols = 0
+            var x = x0
+            while (x <= x1) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (g > 155 && g - r > 55 && g - b > 65) {
+                    greenCols += 1
+                }
+                totalCols += 1
+                x += 3
+            }
+            if (totalCols > 0) {
+                val frac = greenCols.toFloat() / totalCols.toFloat()
+                if (frac > bestRowFrac) bestRowFrac = frac
+            }
+            y += 3
+        }
+        return bestRowFrac
+    }
+
+    private fun tapWithRetry(tx: Float, ty: Float, durationMs: Long = 115L, maxAttempts: Int = 3): Boolean {
+        for (attempt in 0 until maxAttempts) {
+            if (isPausedByUser || !PkvAutoTapService.isReady()) return false
+            if (PkvAutoTapService.tap(tx, ty, durationMs)) {
+                return true
+            }
+            try {
+                Thread.sleep(160L)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return false
+    }
+
     private fun tryTriggerAutoArrange(plan: JSONObject, roundKey: String, handKey: String, isSeriPlan: Boolean) {
         if (!isArranging.compareAndSet(false, true)) return
         lastAutoArrangeRetryAt = System.currentTimeMillis()
@@ -4110,7 +4157,8 @@ class ScreenScanService : Service() {
                     return@execute
                 }
                 val tapOrder = bottom + middle + top
-                val readyDelayMs = plan.optLong("readyDelayMs", 1500L).coerceIn(400L, 6500L)
+                val tapOrderSet = tapOrder.map { it.uppercase() }.toSet()
+                val readyDelayMs = plan.optLong("readyDelayMs", 2500L).coerceIn(400L, 35000L)
 
                 val bmp = acquireFrameOrCached(useCacheIfEmpty = true)
                 if (bmp == null) {
@@ -4155,7 +4203,7 @@ class ScreenScanService : Service() {
                     val missTxt = stillMissing.take(4).joinToString(",")
                     lastAutoArrangeStatus = "Strip baca ${detected.size}/13 (${stripRes.source}) · kurang: $missTxt"
                     mainHandler.post {
-                        updateStatus("Auto tunggu ($autoArrangeFailCount/10): strip baca ${detected.size}/13 · kurang $missTxt")
+                        updateStatus("Auto tunggu ($autoArrangeFailCount/25): strip baca ${detected.size}/13 · kurang $missTxt")
                     }
                     return@execute
                 }
@@ -4178,26 +4226,99 @@ class ScreenScanService : Service() {
                     updateStatus("Menyusun otomatis 13 kartu ($label)...")
                 }
 
+                // Slightly gentler tap duration + inter-tap gap + retry per card so PKV never drops taps mid-animation
+                var droppedCount = 0
                 for ((tx, ty) in targets) {
                     if (isPausedByUser || !PkvAutoTapService.isReady()) {
                         lastAutoArrangeStatus = "Dihentikan: Aksesibilitas/Jeda"
                         return@execute
                     }
-                    val ok = PkvAutoTapService.tap(tx, ty, 95L)
+                    val ok = tapWithRetry(tx, ty, durationMs = 115L, maxAttempts = 3)
                     if (!ok) {
-                        lastAutoArrangeStatus = "Tap gagal: ${PkvAutoTapService.lastError}"
-                        mainHandler.post {
-                            updateStatus("Auto tap gagal: ${PkvAutoTapService.lastError}")
-                        }
-                        return@execute
+                        droppedCount += 1
+                        lastAutoArrangeStatus = "Kartu lewat ($droppedCount): ${PkvAutoTapService.lastError}"
                     }
-                    Thread.sleep(115L)
+                    Thread.sleep(195L)
                 }
 
-                mainHandler.post {
-                    updateStatus("Kartu tersusun ($label), tunggu jeda siap ${readyDelayMs}ms...")
+                // Auto-recovery pass: if red OK button is not visible yet, re-read any remaining cards still stuck below and tap them up
+                var okVisible = false
+                for (recoveryPass in 0..2) {
+                    Thread.sleep(if (recoveryPass == 0) 420L else 360L)
+                    val recBmp = acquireFrameOrCached(useCacheIfEmpty = false) ?: continue
+                    val recW = recBmp.width.coerceAtLeast(1)
+                    val recH = recBmp.height.coerceAtLeast(1)
+                    val seenOk = isRedOkButtonVisible(recBmp)
+                    if (seenOk) {
+                        recBmp.recycle()
+                        okVisible = true
+                        break
+                    }
+                    if (recoveryPass == 2) {
+                        recBmp.recycle()
+                        break
+                    }
+                    val remRes = try {
+                        LocalCardReader.recognizeStripWithBoxesDetailed(recBmp)
+                    } finally {
+                        recBmp.recycle()
+                    }
+                    val remaining = remRes.pairs.filter { it.first.uppercase() in tapOrderSet }
+                    if (remaining.isEmpty() || remaining.size >= 13) {
+                        continue
+                    }
+                    lastAutoArrangeStatus = "Pulihkan ${remaining.size} kartu sisa ($label)..."
+                    mainHandler.post {
+                        updateStatus("Merapikan ${remaining.size} kartu yang masih di bawah ($label)...")
+                    }
+                    val rScaleX = dm.widthPixels.toFloat() / recW.toFloat()
+                    val rScaleY = dm.heightPixels.toFloat() / recH.toFloat()
+                    for ((_, rect) in remaining) {
+                        if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
+                        tapWithRetry(rect.exactCenterX() * rScaleX, rect.exactCenterY() * rScaleY, durationMs = 115L, maxAttempts = 2)
+                        Thread.sleep(195L)
+                    }
                 }
-                Thread.sleep(readyDelayMs)
+
+                // Smart OK wait: P1/P2 tap naturally early; last holder (P3 >= 15s) watches the green countdown bar until time is almost up!
+                val holdForTimer = readyDelayMs >= 15000L
+                val waitStartAt = System.currentTimeMillis()
+                var stillHasOk = okVisible
+
+                while (true) {
+                    if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
+                    val elapsed = System.currentTimeMillis() - waitStartAt
+                    if (elapsed >= readyDelayMs) break
+
+                    if (holdForTimer) {
+                        val tBmp = acquireFrameOrCached(useCacheIfEmpty = false)
+                        if (tBmp != null) {
+                            val okNow = isRedOkButtonVisible(tBmp)
+                            val greenFrac = getGreenTimerBarFraction(tBmp)
+                            tBmp.recycle()
+                            stillHasOk = okNow
+                            if (!okNow && elapsed >= 2500L) {
+                                lastAutoArrangeStatus = "Ronde sudah berjalan ($label)"
+                                return@execute
+                            }
+                            val pct = (greenFrac * 100f).toInt().coerceIn(0, 100)
+                            val secLeft = ((readyDelayMs - elapsed) / 1000L).coerceAtLeast(0L)
+                            lastAutoArrangeStatus = "Tahan OK ($label) · bar ${pct}% · max ${secLeft}d"
+                            mainHandler.post {
+                                updateStatus("Kartu rapi! Tahan OK sampai waktu hampir habis (bar ${pct}% · max ${secLeft}d)")
+                            }
+                            // Tap OK once green bar drops low (time almost up!) after at least 4s grace
+                            if (elapsed >= 4000L && greenFrac in 0.01f..0.18f) {
+                                break
+                            }
+                        }
+                        Thread.sleep(400L)
+                    } else {
+                        val secLeft = ((readyDelayMs - elapsed + 999L) / 1000L).coerceAtLeast(1L)
+                        lastAutoArrangeStatus = "Tersusun ($label) · OK dlm ${secLeft}d"
+                        Thread.sleep(minOf(450L, readyDelayMs - elapsed))
+                    }
+                }
 
                 val checkBmp = acquireFrameOrCached(useCacheIfEmpty = false)
                 val canTapOk = if (checkBmp != null) {
@@ -4206,12 +4327,12 @@ class ScreenScanService : Service() {
                     } finally {
                         checkBmp.recycle()
                     }
-                } else false
+                } else stillHasOk
 
                 if (canTapOk && PkvAutoTapService.isReady() && !isPausedByUser) {
                     val okX = dm.widthPixels * 0.74f
                     val okY = dm.heightPixels * 0.295f
-                    PkvAutoTapService.tap(okX, okY, 110L)
+                    tapWithRetry(okX, okY, durationMs = 115L, maxAttempts = 2)
                     val extra = if (isSeriPlan && lastSeriResultSummary.isNotEmpty()) " · $lastSeriResultSummary" else ""
                     lastAutoArrangeStatus = "Selesai OK ($label)$extra"
                     mainHandler.post {
@@ -4279,15 +4400,15 @@ class ScreenScanService : Service() {
                 if (pendingRetryCards != null && !isScanning.get() && System.currentTimeMillis() - lastRetryAt >= 600L) {
                     flushPendingRetry()
                 }
-                if (triggerMode == "auto") {
+                if (triggerMode == "auto" || tableMode == "seri") {
                     val stepMs = if (scanEngine == "local") 220L else 500L
                     val minGap = if (scanEngine == "local") 160L else 3800L
-                    if (!isPausedByUser && !isScanning.get() && System.currentTimeMillis() - lastScanAt >= minGap) {
+                    if (!isPausedByUser && !isScanning.get() && !isArranging.get() && System.currentTimeMillis() - lastScanAt >= minGap) {
                         checkFrameChange()
                     }
                     mainHandler.postDelayed(this, stepMs)
                 } else {
-                    if (!isScanning.get()) {
+                    if (!isScanning.get() && !isArranging.get()) {
                         refreshCachedScreenFrame()
                     }
                     mainHandler.postDelayed(this, 350L)
@@ -4390,13 +4511,14 @@ class ScreenScanService : Service() {
                 awaitingPostResetClear = false
                 blockedResetSigSet = emptySet()
             }
+            val clearTicksNeeded = if (tableMode == "seri") 4 else 10
             if (!roundLocked && noCardsStreak >= 3 && lastCardsCount != 0) {
                 lastCardsCount = 0
                 lastSentSignature = ""
                 lastSentCardsSet = emptySet()
                 pendingRetryCards = null
                 updateFloatingCoin(0)
-            } else if (roundLocked && noCardsStreak >= 10) {
+            } else if (roundLocked && noCardsStreak >= clearTicksNeeded) {
                 roundGeneration.incrementAndGet()
                 roundLocked = false
                 rotationLocked = false
@@ -4564,30 +4686,50 @@ class ScreenScanService : Service() {
                     val sig = cards.joinToString(",")
                     val shouldPush = force || manualTap || sig != lastSentSignature || (cards.size >= 13 && lastSyncedFullCards.size < 13)
                     if (shouldPush) {
-                        try {
-                            pushCardsToRoom(cards, keepFull = !manualTap)
+                        if (tableMode == "seri" && cards.size >= 13) {
                             if (scanGen != roundGeneration.get()) return@execute
+                            val handCopy = cards.toList()
                             pendingRetryCards = null
                             lastSentSignature = sig
-                            lastSentCardsSet = cards.toSet()
-                            if (cards.size >= 13) {
-                                roundLocked = true
-                                lastSyncedFullCards = cards
-                            }
-                            updateFloatingCoin(cards.size, pendingSync = false)
+                            lastSentCardsSet = handCopy.toSet()
+                            roundLocked = true
+                            lastSyncedFullCards = handCopy
+                            triggerExecutor.execute { pushCardsToSeriRoom(handCopy) }
+                            updateFloatingCoin(handCopy.size, pendingSync = false)
                             mainHandler.post {
                                 val tag = if (scanEngine == "local") "Lokal PKV" else "AI Server"
-                                updateStatus("Terkirim ${cards.size}/13 ke Induk ($roomCode · $tag): ${cards.joinToString(" ")}")
+                                updateStatus("Kirim Seri ${handCopy.size}/13 ($slot · $tag): ${handCopy.joinToString(" ")}")
                             }
-                        } catch (pushErr: Exception) {
-                            if (scanGen == roundGeneration.get()) {
-                                pendingRetryCards = cards
-                                pendingRetryKeepFull = !manualTap
-                                pendingRetryGen = scanGen
-                                lastRetryAt = System.currentTimeMillis()
-                                updateFloatingCoin(cards.size, pendingSync = true)
+                            try {
+                                pushCardsToRoom(handCopy, keepFull = !manualTap, skipSeriPush = true)
+                            } catch (_: Exception) {
+                            }
+                        } else {
+                            try {
+                                pushCardsToRoom(cards, keepFull = !manualTap)
+                                if (scanGen != roundGeneration.get()) return@execute
+                                pendingRetryCards = null
+                                lastSentSignature = sig
+                                lastSentCardsSet = cards.toSet()
+                                if (cards.size >= 13) {
+                                    roundLocked = true
+                                    lastSyncedFullCards = cards
+                                }
+                                updateFloatingCoin(cards.size, pendingSync = false)
                                 mainHandler.post {
-                                    updateStatus("Ulang kirim ${cards.size}/13: ${pushErr.message ?: "Koneksi sibuk"}")
+                                    val tag = if (scanEngine == "local") "Lokal PKV" else "AI Server"
+                                    updateStatus("Terkirim ${cards.size}/13 ke Induk ($roomCode · $tag): ${cards.joinToString(" ")}")
+                                }
+                            } catch (pushErr: Exception) {
+                                if (scanGen == roundGeneration.get()) {
+                                    pendingRetryCards = cards
+                                    pendingRetryKeepFull = !manualTap
+                                    pendingRetryGen = scanGen
+                                    lastRetryAt = System.currentTimeMillis()
+                                    updateFloatingCoin(cards.size, pendingSync = true)
+                                    mainHandler.post {
+                                        updateStatus("Ulang kirim ${cards.size}/13: ${pushErr.message ?: "Koneksi sibuk"}")
+                                    }
                                 }
                             }
                         }
@@ -4676,7 +4818,7 @@ class ScreenScanService : Service() {
         return latestCards.take(13)
     }
 
-    private fun pushCardsToRoom(cards: List<String>, keepFull: Boolean = true) {
+    private fun pushCardsToRoom(cards: List<String>, keepFull: Boolean = true, skipSeriPush: Boolean = false) {
         val conn = (URL("$baseUrl/api/room/$roomCode/action").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
@@ -4713,7 +4855,7 @@ class ScreenScanService : Service() {
             throw RuntimeException("Gagal kirim ke kamar (HTTP $code).")
         }
         conn.disconnect()
-        if (cards.size == 13) {
+        if (!skipSeriPush && cards.size == 13) {
             triggerExecutor.execute { pushCardsToSeriRoom(cards) }
         }
     }
