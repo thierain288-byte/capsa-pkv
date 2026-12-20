@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.4 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.5 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -1253,6 +1253,72 @@ object LocalCardReader {
             }
         }
         return false
+    }
+
+    // Detects a brand-new dealt PKV round: top 3-5-5 grid is empty blue while bottom hand row holds white cards
+    fun isNewRoundTableOpen(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 120 || h < 200) return false
+
+        // Top 3-5-5 grid region (y = 0.28..0.54, x = 0.18..0.78)
+        val gx0 = (w * 0.18f).toInt().coerceIn(0, w - 1)
+        val gx1 = (w * 0.78f).toInt().coerceIn(gx0, w - 1)
+        val gy0 = (h * 0.28f).toInt().coerceIn(0, h - 1)
+        val gy1 = (h * 0.54f).toInt().coerceIn(gy0, h - 1)
+        var gridTotal = 0
+        var gridBlue = 0
+        var gridWhite = 0
+        val gStepX = max(1, (gx1 - gx0) / 28)
+        val gStepY = max(1, (gy1 - gy0) / 20)
+        var y = gy0
+        while (y <= gy1) {
+            var x = gx0
+            while (x <= gx1) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                gridTotal += 1
+                if (r > 175 && g > 175 && b > 175 && abs(r - g) < 35 && abs(g - b) < 35) {
+                    gridWhite += 1
+                } else if (b > 95 && b > r + 28) {
+                    gridBlue += 1
+                }
+                x += gStepX
+            }
+            y += gStepY
+        }
+        if (gridTotal == 0) return false
+        val gridBlueFrac = gridBlue.toFloat() / gridTotal.toFloat()
+        val gridWhiteFrac = gridWhite.toFloat() / gridTotal.toFloat()
+        if (gridBlueFrac < 0.58f || gridWhiteFrac > 0.12f) return false
+
+        // Bottom hand strip region (y = 0.60..0.75, x = 0.08..0.92)
+        val hx0 = (w * 0.08f).toInt().coerceIn(0, w - 1)
+        val hx1 = (w * 0.92f).toInt().coerceIn(hx0, w - 1)
+        val hy0 = (h * 0.60f).toInt().coerceIn(0, h - 1)
+        val hy1 = (h * 0.75f).toInt().coerceIn(hy0, h - 1)
+        var handTotal = 0
+        var handWhite = 0
+        val hStepX = max(1, (hx1 - hx0) / 36)
+        val hStepY = max(1, (hy1 - hy0) / 14)
+        y = hy0
+        while (y <= hy1) {
+            var x = hx0
+            while (x <= hx1) {
+                val p = bmp.getPixel(x, y)
+                if (isCardFaceWhite(p, relaxed = true)) {
+                    handWhite += 1
+                }
+                handTotal += 1
+                x += hStepX
+            }
+            y += hStepY
+        }
+        if (handTotal == 0) return false
+        val handWhiteFrac = handWhite.toFloat() / handTotal.toFloat()
+        return handWhiteFrac >= 0.22f
     }
 
     fun recognizeCardsWithRotationHint(
@@ -2642,6 +2708,7 @@ class ScreenScanService : Service() {
     @Volatile private var seriSyncStartedAt = 0L
     @Volatile private var seriWaitFor3StartedAt = 0L
     @Volatile private var lastAutoArrangeRetryAt = 0L
+    @Volatile private var lastArrangeFinishedAt = 0L
     @Volatile private var autoArrangeFailCount = 0
     private val isArranging = AtomicBoolean(false)
 
@@ -2658,6 +2725,10 @@ class ScreenScanService : Service() {
     private var lastSentSignature = ""
     @Volatile private var lastSentCardsSet: Set<String> = emptySet()
     @Volatile private var roundLocked = false
+    @Volatile private var lastRoundLockedAt = 0L
+    @Volatile private var newRoundEmptyGridStreak = 0
+    @Volatile private var lastNewRoundCheckAt = 0L
+    @Volatile private var lastRoundChangeScanAt = 0L
     private val roundGeneration = AtomicInteger(0)
     @Volatile private var lastSyncedFullCards: List<String> = emptyList()
     @Volatile private var blockedResetSigSet: Set<String> = emptySet()
@@ -3636,7 +3707,7 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.4 · $slot ($roomCode) · ${tableMode.uppercase()}")
+            .setContentTitle("PKV v2.5 · $slot ($roomCode) · ${tableMode.uppercase()}")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -3787,6 +3858,9 @@ class ScreenScanService : Service() {
                             blockedResetSigSet = prevRoundCards
                             awaitingPostResetClear = prevRoundCards.isNotEmpty()
                             roundLocked = false
+                            lastRoundLockedAt = 0L
+                            newRoundEmptyGridStreak = 0
+                            lastArrangeFinishedAt = 0L
                             rotationLocked = false
                             staticRescanCount = 0
                             emptyScanStreak = 0
@@ -4091,38 +4165,38 @@ class ScreenScanService : Service() {
         return redHits >= 3
     }
 
-    // Measures remaining bright green countdown bar width fraction (0f..1f) near y = 0.76..0.85
+    // Measures longest contiguous bright green countdown bar run fraction (0f..1f) near y = 0.72..0.90
     private fun getGreenTimerBarFraction(bmp: Bitmap): Float {
         val w = bmp.width
         val h = bmp.height
-        val x0 = (w * 0.12f).toInt().coerceIn(0, w - 1)
-        val x1 = (w * 0.88f).toInt().coerceIn(x0, w - 1)
-        val y0 = (h * 0.76f).toInt().coerceIn(0, h - 1)
-        val y1 = (h * 0.85f).toInt().coerceIn(y0, h - 1)
-        var bestRowFrac = 0f
+        val x0 = (w * 0.08f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.92f).toInt().coerceIn(x0, w - 1)
+        val y0 = (h * 0.72f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.90f).toInt().coerceIn(y0, h - 1)
+        val totalSpan = ((x1 - x0) / 3).coerceAtLeast(1)
+        var bestRun = 0
         var y = y0
         while (y <= y1) {
-            var greenCols = 0
-            var totalCols = 0
+            var curRun = 0
+            var rowBest = 0
             var x = x0
             while (x <= x1) {
                 val p = bmp.getPixel(x, y)
                 val r = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
-                if (g > 155 && g - r > 55 && g - b > 65) {
-                    greenCols += 1
+                if (g > 130 && g - r > 45 && g - b > 45) {
+                    curRun += 1
+                    if (curRun > rowBest) rowBest = curRun
+                } else {
+                    curRun = 0
                 }
-                totalCols += 1
                 x += 3
             }
-            if (totalCols > 0) {
-                val frac = greenCols.toFloat() / totalCols.toFloat()
-                if (frac > bestRowFrac) bestRowFrac = frac
-            }
+            if (rowBest > bestRun) bestRun = rowBest
             y += 3
         }
-        return bestRowFrac
+        return (bestRun.toFloat() / totalSpan.toFloat()).coerceIn(0f, 1f)
     }
 
     private fun tapWithRetry(tx: Float, ty: Float, durationMs: Long = 115L, maxAttempts: Int = 3): Boolean {
@@ -4158,7 +4232,7 @@ class ScreenScanService : Service() {
                 }
                 val tapOrder = bottom + middle + top
                 val tapOrderSet = tapOrder.map { it.uppercase() }.toSet()
-                val readyDelayMs = plan.optLong("readyDelayMs", 2500L).coerceIn(400L, 35000L)
+                val readyDelayMs = plan.optLong("readyDelayMs", 26000L).coerceIn(1000L, 50000L)
 
                 val bmp = acquireFrameOrCached(useCacheIfEmpty = true)
                 if (bmp == null) {
@@ -4280,15 +4354,25 @@ class ScreenScanService : Service() {
                     }
                 }
 
-                // Smart OK wait: P1/P2 tap naturally early; last holder (P3 >= 15s) watches the green countdown bar until time is almost up!
-                val holdForTimer = readyDelayMs >= 15000L
+                // Smart staggered late-timer OK wait: all 3 seats wait until the green countdown bar runs low,
+                // staggered fast->mid->slow (P1 -> P2 -> P3) relative to each phone's initial full bar width!
+                val (minHoldMs, targetGreenRatio) = when (slot.lowercase()) {
+                    "p1" -> 16000L to 0.42f
+                    "p2" -> 20000L to 0.28f
+                    else -> 24000L to 0.16f
+                }
+                val holdForTimer = readyDelayMs >= 10000L
+                val effectiveMaxWaitMs = if (holdForTimer) readyDelayMs else 26000L
                 val waitStartAt = System.currentTimeMillis()
                 var stillHasOk = okVisible
+                var baselineGreenFrac = 0f
+                var lowBarStreak = 0
+                var noOkStreak = 0
 
                 while (true) {
                     if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
                     val elapsed = System.currentTimeMillis() - waitStartAt
-                    if (elapsed >= readyDelayMs) break
+                    if (elapsed >= effectiveMaxWaitMs) break
 
                     if (holdForTimer) {
                         val tBmp = acquireFrameOrCached(useCacheIfEmpty = false)
@@ -4297,26 +4381,48 @@ class ScreenScanService : Service() {
                             val greenFrac = getGreenTimerBarFraction(tBmp)
                             tBmp.recycle()
                             stillHasOk = okNow
-                            if (!okNow && elapsed >= 2500L) {
-                                lastAutoArrangeStatus = "Ronde sudah berjalan ($label)"
-                                return@execute
+                            if (!okNow) {
+                                noOkStreak += 1
+                                if (elapsed >= 3500L && noOkStreak >= 2) {
+                                    lastAutoArrangeStatus = "Ronde sudah berjalan ($label)"
+                                    return@execute
+                                }
+                            } else {
+                                noOkStreak = 0
                             }
-                            val pct = (greenFrac * 100f).toInt().coerceIn(0, 100)
-                            val secLeft = ((readyDelayMs - elapsed) / 1000L).coerceAtLeast(0L)
+                            if (elapsed <= 3000L && greenFrac > baselineGreenFrac) {
+                                baselineGreenFrac = greenFrac
+                            } else if (baselineGreenFrac < 0.08f && greenFrac > baselineGreenFrac) {
+                                baselineGreenFrac = greenFrac
+                            }
+                            val relRatio = if (baselineGreenFrac >= 0.08f) {
+                                (greenFrac / baselineGreenFrac).coerceIn(0f, 1f)
+                            } else {
+                                -1f
+                            }
+                            val pct = if (relRatio >= 0f) (relRatio * 100f).toInt() else (greenFrac * 100f).toInt().coerceIn(0, 100)
+                            val secLeft = ((effectiveMaxWaitMs - elapsed) / 1000L).coerceAtLeast(0L)
                             lastAutoArrangeStatus = "Tahan OK ($label) · bar ${pct}% · max ${secLeft}d"
                             mainHandler.post {
-                                updateStatus("Kartu rapi! Tahan OK sampai waktu hampir habis (bar ${pct}% · max ${secLeft}d)")
+                                updateStatus("Kartu rapi! Tahan OK (${slot.uppercase()}) · sisa bar ${pct}% · max ${secLeft}d")
                             }
-                            // Tap OK once green bar drops low (time almost up!) after at least 4s grace
-                            if (elapsed >= 4000L && greenFrac in 0.01f..0.18f) {
-                                break
+                            val barRunningLow = if (relRatio >= 0f) {
+                                relRatio <= targetGreenRatio || greenFrac <= 0.02f
+                            } else {
+                                false
+                            }
+                            if (elapsed >= minHoldMs && barRunningLow) {
+                                lowBarStreak += 1
+                                if (lowBarStreak >= 2) break
+                            } else {
+                                lowBarStreak = 0
                             }
                         }
-                        Thread.sleep(400L)
+                        Thread.sleep(450L)
                     } else {
-                        val secLeft = ((readyDelayMs - elapsed + 999L) / 1000L).coerceAtLeast(1L)
+                        val secLeft = ((effectiveMaxWaitMs - elapsed + 999L) / 1000L).coerceAtLeast(1L)
                         lastAutoArrangeStatus = "Tersusun ($label) · OK dlm ${secLeft}d"
-                        Thread.sleep(minOf(450L, readyDelayMs - elapsed))
+                        Thread.sleep(minOf(450L, effectiveMaxWaitMs - elapsed))
                     }
                 }
 
@@ -4348,6 +4454,7 @@ class ScreenScanService : Service() {
                 autoArrangeFailCount += 1
                 lastAutoArrangeStatus = "Error auto: ${e.message ?: "unknown"}"
             } finally {
+                lastArrangeFinishedAt = System.currentTimeMillis()
                 isArranging.set(false)
                 updateFloatingCoin(lastCardsCount)
             }
@@ -4519,31 +4626,55 @@ class ScreenScanService : Service() {
                 pendingRetryCards = null
                 updateFloatingCoin(0)
             } else if (roundLocked && noCardsStreak >= clearTicksNeeded) {
-                roundGeneration.incrementAndGet()
-                roundLocked = false
-                rotationLocked = false
-                emptyScanStreak = 0
-                lastArrangedRoundKey = ""
-                lastArrangedHandKey = ""
-                seriSyncStartedAt = 0L
-                seriWaitFor3StartedAt = 0L
-                autoArrangeFailCount = 0
-                lastAutoArrangeRetryAt = 0L
-                lastAutoArrangeStatus = ""
-                lastSeriExactZero = false
-                lastSeriResultSummary = ""
-                lastCardsCount = 0
-                lastSentSignature = ""
-                lastSentCardsSet = emptySet()
-                lastSyncedFullCards = emptyList()
-                pendingRetryCards = null
-                updateFloatingCoin(0)
+                unlockForNewRound("Meja kosong — siap ronde baru")
             }
             return
         }
         noCardsStreak = 0
 
         if (roundLocked && pendingRetryCards == null) {
+            val now = System.currentTimeMillis()
+            if (!isArranging.get() && !isScanning.get() && now - lastNewRoundCheckAt >= 650L) {
+                lastNewRoundCheckAt = now
+                // Fast zero-OCR detector: after Round 1 is arranged, an empty blue 3-5-5 grid with white cards at bottom
+                // for 2 consecutive checks guarantees Round 2 has been dealt (no Induk Reset needed!)
+                val gridResetEligible = lastArrangedHandKey.isNotEmpty() && lastArrangeFinishedAt > 0L && now - lastArrangeFinishedAt >= 2800L
+                if (gridResetEligible && LocalCardReader.isNewRoundTableOpen(bmp)) {
+                    newRoundEmptyGridStreak += 1
+                    if (newRoundEmptyGridStreak >= 2) {
+                        unlockForNewRound("Ronde baru terdeteksi otomatis")
+                        captureAndSendFrame(force = false, manualTap = false, preCapturedBmp = bmp)
+                        return
+                    }
+                } else {
+                    newRoundEmptyGridStreak = 0
+                }
+                // Fallback detector: if Round 1 wasn't arranged or cards swapped directly, compare live strip against locked hand
+                if (lastSyncedFullCards.size == 13 && now - lastRoundLockedAt >= 5000L && now - lastRoundChangeScanAt >= 2000L) {
+                    lastRoundChangeScanAt = now
+                    val prevSet = lastSyncedFullCards.map { it.uppercase() }.toSet()
+                    val genSnapshot = roundGeneration.get()
+                    val bmpCopy = bmp
+                    triggerExecutor.execute {
+                        try {
+                            if (!roundLocked || genSnapshot != roundGeneration.get() || isArranging.get()) return@execute
+                            val res = LocalCardReader.recognizeStripWithBoxesDetailed(bmpCopy)
+                            val found = res.pairs.map { it.first.uppercase() }.distinct()
+                            if (found.size >= 9) {
+                                val diffCount = found.count { it !in prevSet }
+                                if (diffCount >= 4 && genSnapshot == roundGeneration.get()) {
+                                    unlockForNewRound("Kartu ronde baru terdeteksi")
+                                    captureAndSendFrame(force = false, manualTap = false, preCapturedBmp = null)
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            if (!bmpCopy.isRecycled) bmpCopy.recycle()
+                        }
+                    }
+                    return
+                }
+            }
             bmp.recycle()
             return
         }
@@ -4576,6 +4707,36 @@ class ScreenScanService : Service() {
             captureAndSendFrame(force = false, manualTap = false, preCapturedBmp = bmp)
         } else {
             bmp.recycle()
+        }
+    }
+
+    private fun unlockForNewRound(reason: String) {
+        roundGeneration.incrementAndGet()
+        roundLocked = false
+        lastRoundLockedAt = 0L
+        newRoundEmptyGridStreak = 0
+        rotationLocked = false
+        emptyScanStreak = 0
+        lastArrangedRoundKey = ""
+        lastArrangedHandKey = ""
+        lastArrangeFinishedAt = 0L
+        seriSyncStartedAt = 0L
+        seriWaitFor3StartedAt = 0L
+        autoArrangeFailCount = 0
+        lastAutoArrangeRetryAt = 0L
+        lastAutoArrangeStatus = reason
+        lastSeriExactZero = false
+        lastSeriResultSummary = ""
+        lastCardsCount = 0
+        lastSentSignature = ""
+        lastSentCardsSet = emptySet()
+        lastSyncedFullCards = emptyList()
+        pendingRetryCards = null
+        staticRescanCount = 0
+        noCardsStreak = 0
+        updateFloatingCoin(0)
+        mainHandler.post {
+            updateStatus("$reason ($slot) — scan otomatis...")
         }
     }
 
@@ -4693,6 +4854,8 @@ class ScreenScanService : Service() {
                             lastSentSignature = sig
                             lastSentCardsSet = handCopy.toSet()
                             roundLocked = true
+                            lastRoundLockedAt = System.currentTimeMillis()
+                            newRoundEmptyGridStreak = 0
                             lastSyncedFullCards = handCopy
                             triggerExecutor.execute { pushCardsToSeriRoom(handCopy) }
                             updateFloatingCoin(handCopy.size, pendingSync = false)
@@ -4713,6 +4876,8 @@ class ScreenScanService : Service() {
                                 lastSentCardsSet = cards.toSet()
                                 if (cards.size >= 13) {
                                     roundLocked = true
+                                    lastRoundLockedAt = System.currentTimeMillis()
+                                    newRoundEmptyGridStreak = 0
                                     lastSyncedFullCards = cards
                                 }
                                 updateFloatingCoin(cards.size, pendingSync = false)
@@ -4874,6 +5039,11 @@ class ScreenScanService : Service() {
         latestSeriJson = null
         lastArrangedRoundKey = ""
         lastArrangedHandKey = ""
+        lastArrangeFinishedAt = 0L
+        lastRoundLockedAt = 0L
+        newRoundEmptyGridStreak = 0
+        lastNewRoundCheckAt = 0L
+        lastRoundChangeScanAt = 0L
         seriSyncStartedAt = 0L
         seriWaitFor3StartedAt = 0L
         autoArrangeFailCount = 0
