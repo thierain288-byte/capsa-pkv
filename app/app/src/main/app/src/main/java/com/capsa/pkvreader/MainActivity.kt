@@ -4178,6 +4178,17 @@ class ScreenScanService : Service() {
                 val resObj = obj.optJSONObject("result")
                 lastSeriExactZero = resObj?.optBoolean("exactZero", false) == true
                 lastSeriResultSummary = resObj?.optString("summary", "").orEmpty()
+                val dupArr = obj.optJSONArray("duplicateCards")
+                if (tableMode == "seri" && dupArr != null && dupArr.length() > 0) {
+                    val dList = mutableListOf<String>()
+                    for (i in 0 until minOf(dupArr.length(), 4)) {
+                        val dc = dupArr.optString(i).trim()
+                        if (dc.isNotEmpty()) dList.add(dc)
+                    }
+                    if (dList.isNotEmpty()) {
+                        lastSeriResultSummary = "Kartu dobel: ${dList.joinToString(",")}"
+                    }
+                }
                 val fullCount = obj.optInt("fullCount", 0)
                 lastSeriFullCount = fullCount
 
@@ -4212,7 +4223,7 @@ class ScreenScanService : Service() {
                                 } else if (fullCount == 2) {
                                     if (seriWaitFor3StartedAt == 0L) seriWaitFor3StartedAt = now
                                     val waitedMs = now - seriWaitFor3StartedAt
-                                    if (waitedMs < 2200L) {
+                                    if (waitedMs < 5500L) {
                                         lastAutoArrangeStatus = "Sinkron 2/3 HP — menunggu HP ke-3..."
                                     } else {
                                         val myPlan = resObj?.optJSONObject("plans")?.optJSONObject(slot)
@@ -4223,7 +4234,7 @@ class ScreenScanService : Service() {
                                 } else if (fullCount == 1) {
                                     if (seriSyncStartedAt == 0L) seriSyncStartedAt = now
                                     val waitedMs = now - seriSyncStartedAt
-                                    if (waitedMs < 3500L) {
+                                    if (waitedMs < 6500L) {
                                         lastAutoArrangeStatus = "Sinkron 1/3 HP — menunggu teman..."
                                     } else {
                                         val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
@@ -4362,6 +4373,154 @@ class ScreenScanService : Service() {
         return (bestRun.toFloat() / totalSpan.toFloat()).coerceIn(0f, 1f)
     }
 
+    private fun isLandscapeCardWhitePixel(p: Int): Boolean {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        val mx = maxOf(r, g, b)
+        val mn = minOf(r, g, b)
+        return r >= 200 && g >= 200 && b >= 200 && (mx - mn) <= 35
+    }
+
+    // Checks whether the first slot of the 3-5-5 bottom row (x=0.355..0.435, y=0.46..0.59) has a white card face
+    private fun isLandscapeFirstSlotFilled(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= h || w < 240 || h < 180) return false
+        val x0 = (w * 0.355f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.435f).toInt().coerceIn(x0, w - 1)
+        val y0 = (h * 0.460f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.590f).toInt().coerceIn(y0, h - 1)
+        var whiteCnt = 0
+        var tot = 0
+        var y = y0
+        while (y <= y1) {
+            var x = x0
+            while (x <= x1) {
+                if (isLandscapeCardWhitePixel(bmp.getPixel(x, y))) whiteCnt += 1
+                tot += 1
+                x += 2
+            }
+            y += 2
+        }
+        return tot > 0 && (whiteCnt.toFloat() / tot.toFloat()) >= 0.20f
+    }
+
+    // Measures white card face fraction around a normalized/pixel card coordinate in the bottom strip
+    private fun cardWhiteFracNear(bmp: Bitmap, bmpX: Float, bmpY: Float): Float {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return 0f
+        val hw = (w * 0.015f).toInt().coerceAtLeast(6)
+        val hh = (h * 0.035f).toInt().coerceAtLeast(6)
+        val x0 = (bmpX.toInt() - hw).coerceIn(0, w - 1)
+        val x1 = (bmpX.toInt() + hw).coerceIn(x0, w - 1)
+        val y0 = (bmpY.toInt() - hh).coerceIn(0, h - 1)
+        val y1 = (bmpY.toInt() + hh).coerceIn(y0, h - 1)
+        var whiteCnt = 0
+        var tot = 0
+        var y = y0
+        while (y <= y1) {
+            var x = x0
+            while (x <= x1) {
+                if (isLandscapeCardWhitePixel(bmp.getPixel(x, y))) whiteCnt += 1
+                tot += 1
+                x += 2
+            }
+            y += 2
+        }
+        return if (tot > 0) whiteCnt.toFloat() / tot.toFloat() else 0f
+    }
+
+    // Detects 1..13 remaining cards in the landscape bottom hand band (y=0.635..0.775) WITHOUT the 30% band-width gate
+    // so even a SINGLE stuck leftover card (e.g. JD on P2 or KS on P3) is ALWAYS found and tapped up!
+    // Arranged 3-5-5 bottom row ends strictly at y<=0.61 on real PKV landscape screens, so zero false hits on placed cards.
+    private fun detectLeftoverLandscapeCardCenters(bmp: Bitmap): List<Pair<Float, Float>> {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= h || w < 360 || h < 240) return emptyList()
+        val x0 = (w * 0.06f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.92f).toInt().coerceIn(x0, w - 1)
+        val y0 = (h * 0.635f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.775f).toInt().coerceIn(y0, h - 1)
+        val bandH = (y1 - y0 + 1).coerceAtLeast(1)
+        val minColWhite = (bandH * 0.34f).toInt().coerceAtLeast(6)
+        val minSegW = (w * 0.028f).toInt().coerceAtLeast(14)
+        val maxGap = (w * 0.005f).toInt().coerceAtLeast(2)
+
+        val colWhite = IntArray(x1 - x0 + 1)
+        for (x in x0..x1) {
+            var c = 0
+            var y = y0
+            while (y <= y1) {
+                if (isLandscapeCardWhitePixel(bmp.getPixel(x, y))) c += 1
+                y += 2
+            }
+            colWhite[x - x0] = c * 2
+        }
+
+        val out = mutableListOf<Pair<Float, Float>>()
+        var inSeg = false
+        var sx = 0
+        var gap = 0
+        fun flushSeg(ex: Int) {
+            val sw = ex - sx + 1
+            if (sw < minSegW) return
+            val gx0 = x0 + sx
+            val gx1 = x0 + ex
+            // Find exact vertical bounds inside this segment
+            var topY = -1
+            var botY = -1
+            var y = y0
+            while (y <= y1) {
+                var rc = 0
+                var x = gx0
+                while (x <= gx1) {
+                    if (isLandscapeCardWhitePixel(bmp.getPixel(x, y))) rc += 1
+                    x += 2
+                }
+                if (rc * 2 >= (sw * 0.35f).toInt().coerceAtLeast(4)) {
+                    if (topY == -1) topY = y
+                    botY = y
+                }
+                y += 2
+            }
+            if (topY == -1 || (botY - topY) < (h * 0.065f).toInt().coerceAtLeast(18)) return
+            val cy = (topY + botY) * 0.5f
+            val splitThreshold = (w * 0.078f).toInt().coerceAtLeast(40)
+            if (sw > splitThreshold) {
+                val estCardW = (w * 0.056f).coerceAtLeast(24f)
+                val n = Math.round(sw.toFloat() / estCardW).coerceIn(2, 13)
+                for (k in 0 until n) {
+                    val cx = gx0 + ((k + 0.5f) * sw.toFloat() / n.toFloat())
+                    out.add(cx to cy)
+                }
+            } else {
+                out.add(((gx0 + gx1) * 0.5f) to cy)
+            }
+        }
+
+        for (i in colWhite.indices) {
+            if (colWhite[i] >= minColWhite) {
+                if (!inSeg) {
+                    inSeg = true
+                    sx = i
+                }
+                gap = 0
+            } else if (inSeg) {
+                gap += 1
+                if (gap > maxGap) {
+                    flushSeg(i - gap)
+                    inSeg = false
+                }
+            }
+        }
+        if (inSeg) {
+            flushSeg(colWhite.size - 1)
+        }
+        return out
+    }
+
     private fun tapWithRetry(tx: Float, ty: Float, durationMs: Long = 115L, maxAttempts: Int = 3): Boolean {
         for (attempt in 0 until maxAttempts) {
             if (isPausedByUser || !PkvAutoTapService.isReady()) return false
@@ -4453,6 +4612,11 @@ class ScreenScanService : Service() {
                     (r.exactCenterX() * scaleX) to (r.exactCenterY() * scaleY)
                 }
 
+                val isLandscapeBmp = bmpW > bmpH
+                val tapDurationMs = if (isLandscapeBmp) 130L else 115L
+                val interTapGapMs = if (isLandscapeBmp) 235L else 195L
+                val firstCardRect = boxMap[tapOrder[0].uppercase()]!!
+
                 lastArrangedRoundKey = roundKey
                 lastArrangedHandKey = handKey
                 autoArrangeFailCount = 0
@@ -4463,25 +4627,65 @@ class ScreenScanService : Service() {
                     updateStatus("Menyusun otomatis 13 kartu ($label)...")
                 }
 
-                // Slightly gentler tap duration + inter-tap gap + retry per card so PKV never drops taps mid-animation
+                // Short settle delay in landscape so PKV finishes the deal animation before accepting the 1st tap
+                if (isLandscapeBmp) {
+                    Thread.sleep(260L)
+                }
+
+                // Slightly gentler tap duration + inter-tap gap + retry per card + FIRST-TAP verification gate in landscape
+                // (prevents PKV from swallowing targets[0], which would shift all 12 remaining cards left by 1 slot!)
                 var droppedCount = 0
-                for ((tx, ty) in targets) {
+                for ((idx, pt) in targets.withIndex()) {
+                    val (tx, ty) = pt
                     if (isPausedByUser || !PkvAutoTapService.isReady()) {
                         lastAutoArrangeStatus = "Dihentikan: Aksesibilitas/Jeda"
                         return@execute
                     }
-                    val ok = tapWithRetry(tx, ty, durationMs = 115L, maxAttempts = 3)
+                    val ok = tapWithRetry(tx, ty, durationMs = tapDurationMs, maxAttempts = 3)
                     if (!ok) {
                         droppedCount += 1
                         lastAutoArrangeStatus = "Kartu lewat ($droppedCount): ${PkvAutoTapService.lastError}"
                     }
-                    Thread.sleep(195L)
+                    if (idx == 0 && isLandscapeBmp) {
+                        var firstLanded = false
+                        for (verifyTry in 0..2) {
+                            Thread.sleep(360L)
+                            val vBmp = acquireFrameOrCached(useCacheIfEmpty = false)
+                            if (vBmp == null) {
+                                firstLanded = true
+                                break
+                            }
+                            val slotFilled = isLandscapeFirstSlotFilled(vBmp)
+                            val okShown = isRedOkButtonVisible(vBmp)
+                            val vScaleX = vBmp.width.toFloat() / bmpW.toFloat()
+                            val vScaleY = vBmp.height.toFloat() / bmpH.toFloat()
+                            val stillWhite = cardWhiteFracNear(
+                                vBmp,
+                                firstCardRect.exactCenterX() * vScaleX,
+                                firstCardRect.exactCenterY() * vScaleY
+                            )
+                            vBmp.recycle()
+                            if (slotFilled || okShown || stillWhite < 0.35f) {
+                                firstLanded = true
+                                break
+                            }
+                            if (verifyTry < 2 && !isPausedByUser && PkvAutoTapService.isReady()) {
+                                tapWithRetry(tx, ty, durationMs = tapDurationMs, maxAttempts = 2)
+                            }
+                        }
+                        if (!firstLanded) {
+                            Thread.sleep(120L)
+                        }
+                    } else {
+                        Thread.sleep(interTapGapMs)
+                    }
                 }
 
-                // Auto-recovery pass: if red OK button is not visible yet, re-read any remaining cards still stuck below and tap them up
+                // Auto-recovery pass: if red OK button is not visible yet, find ANY remaining cards still stuck below
+                // (in landscape, detectLeftoverLandscapeCardCenters finds even a SINGLE stuck card without the 30% band gate!)
                 var okVisible = false
-                for (recoveryPass in 0..2) {
-                    Thread.sleep(if (recoveryPass == 0) 420L else 360L)
+                for (recoveryPass in 0..3) {
+                    Thread.sleep(if (recoveryPass == 0) 460L else 400L)
                     val recBmp = acquireFrameOrCached(useCacheIfEmpty = false) ?: continue
                     val recW = recBmp.width.coerceAtLeast(1)
                     val recH = recBmp.height.coerceAtLeast(1)
@@ -4491,29 +4695,38 @@ class ScreenScanService : Service() {
                         okVisible = true
                         break
                     }
-                    if (recoveryPass == 2) {
+                    if (recoveryPass == 3) {
                         recBmp.recycle()
                         break
                     }
-                    val remRes = try {
-                        LocalCardReader.recognizeStripWithBoxesDetailed(recBmp)
-                    } finally {
-                        recBmp.recycle()
-                    }
-                    val remaining = remRes.pairs.filter { it.first.uppercase() in tapOrderSet }
-                    if (remaining.isEmpty() || remaining.size >= 13) {
-                        continue
-                    }
-                    lastAutoArrangeStatus = "Pulihkan ${remaining.size} kartu sisa ($label)..."
-                    mainHandler.post {
-                        updateStatus("Merapikan ${remaining.size} kartu yang masih di bawah ($label)...")
-                    }
                     val rScaleX = dm.widthPixels.toFloat() / recW.toFloat()
                     val rScaleY = dm.heightPixels.toFloat() / recH.toFloat()
-                    for ((_, rect) in remaining) {
+                    val rescueCenters: List<Pair<Float, Float>> = if (recW > recH) {
+                        val lsLeft = detectLeftoverLandscapeCardCenters(recBmp)
+                        recBmp.recycle()
+                        if (lsLeft.isNotEmpty() && lsLeft.size < 13) lsLeft else emptyList()
+                    } else {
+                        val remRes = try {
+                            LocalCardReader.recognizeStripWithBoxesDetailed(recBmp)
+                        } finally {
+                            recBmp.recycle()
+                        }
+                        val remaining = remRes.pairs.filter { it.first.uppercase() in tapOrderSet }
+                        if (remaining.isNotEmpty() && remaining.size < 13) {
+                            remaining.map { (_, rect) -> rect.exactCenterX() to rect.exactCenterY() }
+                        } else emptyList()
+                    }
+                    if (rescueCenters.isEmpty()) {
+                        continue
+                    }
+                    lastAutoArrangeStatus = "Pulihkan ${rescueCenters.size} kartu sisa ($label)..."
+                    mainHandler.post {
+                        updateStatus("Merapikan ${rescueCenters.size} kartu yang masih di bawah ($label)...")
+                    }
+                    for ((rx, ry) in rescueCenters) {
                         if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
-                        tapWithRetry(rect.exactCenterX() * rScaleX, rect.exactCenterY() * rScaleY, durationMs = 115L, maxAttempts = 2)
-                        Thread.sleep(195L)
+                        tapWithRetry(rx * rScaleX, ry * rScaleY, durationMs = tapDurationMs, maxAttempts = 2)
+                        Thread.sleep(interTapGapMs)
                     }
                 }
 
