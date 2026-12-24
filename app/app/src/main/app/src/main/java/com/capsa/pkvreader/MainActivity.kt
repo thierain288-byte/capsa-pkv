@@ -1255,17 +1255,19 @@ object LocalCardReader {
         return false
     }
 
-    // Detects a brand-new dealt PKV round: top 3-5-5 grid is empty blue while bottom hand row holds white cards
+    // Detects a brand-new dealt PKV round (supports BOTH portrait and landscape):
+    // top 3-5-5 grid is empty blue while bottom hand holds white cards
     fun isNewRoundTableOpen(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
-        if (w < 120 || h < 200) return false
+        if (min(w, h) < 120) return false
+        val isLandscape = w > h
 
-        // Top 3-5-5 grid region (y = 0.28..0.54, x = 0.18..0.78)
-        val gx0 = (w * 0.18f).toInt().coerceIn(0, w - 1)
-        val gx1 = (w * 0.78f).toInt().coerceIn(gx0, w - 1)
-        val gy0 = (h * 0.28f).toInt().coerceIn(0, h - 1)
-        val gy1 = (h * 0.54f).toInt().coerceIn(gy0, h - 1)
+        // Top 3-5-5 grid region
+        val gx0 = (w * (if (isLandscape) 0.30f else 0.18f)).toInt().coerceIn(0, w - 1)
+        val gx1 = (w * (if (isLandscape) 0.70f else 0.78f)).toInt().coerceIn(gx0, w - 1)
+        val gy0 = (h * (if (isLandscape) 0.18f else 0.28f)).toInt().coerceIn(0, h - 1)
+        val gy1 = (h * (if (isLandscape) 0.60f else 0.54f)).toInt().coerceIn(gy0, h - 1)
         var gridTotal = 0
         var gridBlue = 0
         var gridWhite = 0
@@ -1282,7 +1284,7 @@ object LocalCardReader {
                 gridTotal += 1
                 if (r > 175 && g > 175 && b > 175 && abs(r - g) < 35 && abs(g - b) < 35) {
                     gridWhite += 1
-                } else if (b > 95 && b > r + 28) {
+                } else if (b > 85 && b > r + 25) {
                     gridBlue += 1
                 }
                 x += gStepX
@@ -1292,13 +1294,14 @@ object LocalCardReader {
         if (gridTotal == 0) return false
         val gridBlueFrac = gridBlue.toFloat() / gridTotal.toFloat()
         val gridWhiteFrac = gridWhite.toFloat() / gridTotal.toFloat()
-        if (gridBlueFrac < 0.58f || gridWhiteFrac > 0.12f) return false
+        val minBlue = if (isLandscape) 0.68f else 0.58f
+        if (gridBlueFrac < minBlue || gridWhiteFrac > 0.12f) return false
 
-        // Bottom hand strip region (y = 0.60..0.75, x = 0.08..0.92)
-        val hx0 = (w * 0.08f).toInt().coerceIn(0, w - 1)
-        val hx1 = (w * 0.92f).toInt().coerceIn(hx0, w - 1)
-        val hy0 = (h * 0.60f).toInt().coerceIn(0, h - 1)
-        val hy1 = (h * 0.75f).toInt().coerceIn(hy0, h - 1)
+        // Bottom hand region (landscape: 1 row at y=0.63..0.76; portrait: 2 rows at y=0.60..0.75)
+        val hx0 = (w * (if (isLandscape) 0.10f else 0.08f)).toInt().coerceIn(0, w - 1)
+        val hx1 = (w * (if (isLandscape) 0.92f else 0.92f)).toInt().coerceIn(hx0, w - 1)
+        val hy0 = (h * (if (isLandscape) 0.62f else 0.60f)).toInt().coerceIn(0, h - 1)
+        val hy1 = (h * (if (isLandscape) 0.77f else 0.75f)).toInt().coerceIn(hy0, h - 1)
         var handTotal = 0
         var handWhite = 0
         val hStepX = max(1, (hx1 - hx0) / 36)
@@ -1318,7 +1321,7 @@ object LocalCardReader {
         }
         if (handTotal == 0) return false
         val handWhiteFrac = handWhite.toFloat() / handTotal.toFloat()
-        return handWhiteFrac >= 0.22f
+        return handWhiteFrac >= (if (isLandscape) 0.25f else 0.22f)
     }
 
     fun recognizeCardsWithRotationHint(
@@ -1338,8 +1341,8 @@ object LocalCardReader {
         if (firstRes.size >= 9 || !allowFallbackRotations) {
             return firstRes to preferredDeg
         }
-        // PKV portrait tables only need 0 deg when already portrait; skip wasted 90/270 rotations in stripOnly live mode
-        val candidateDegs = if (stripOnly && src.width < src.height) {
+        // Live PKV tables (portrait OR landscape) are already upright at 0 deg; skip wasted 90/270 rotations
+        val candidateDegs = if (stripOnly) {
             intArrayOf(0)
         } else {
             intArrayOf(0, 90, 270)
@@ -1881,7 +1884,8 @@ object LocalCardReader {
         val sx1: Int
         val sy0: Int
         val sy1: Int
-        val narrowStrip = cw < (w * 0.088f).toInt()
+        // Aspect-based narrowStrip: true for overlapped portrait cards (70x120), false for full landscape cards (80x96)
+        val narrowStrip = cw < (ch * 0.62f).toInt()
         if (below) {
             sx0 = max(card.left + 1, rbox.left - 3).coerceIn(0, w - 1)
             val belowLim = if (narrowStrip) max(14, (cw * 0.42f).toInt()) else (cw * 0.23f).toInt()
@@ -2281,14 +2285,103 @@ object LocalCardReader {
         return lums[(cnt * 3) / 4].coerceIn(145, 252)
     }
 
+    // Detects 13 non-overlapping cards in 1 horizontal row on PKV landscape tables (calibrated across 1280x576, 1600x720, 1608x720)
+    private fun detectPkvLandscapeHandBoxes(pixels: IntArray, w: Int, h: Int, relaxedWhite: Boolean = false): List<Rect> {
+        if (w <= h || w < 360 || h < 240) return emptyList()
+        val y0 = (h * 0.57f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.81f).toInt().coerceIn(y0, h - 1)
+        val minBandWhite = max(40, (w * 0.30f).toInt())
+        var topBand = -1
+        var botBand = -1
+        for (y in y0..y1) {
+            val rowOff = y * w
+            var c = 0
+            var x = 0
+            while (x < w) {
+                if (isCardFaceWhite(pixels[rowOff + x], relaxedWhite)) c += 1
+                x += 2
+            }
+            if (c * 2 >= minBandWhite) {
+                if (topBand == -1) topBand = y
+                botBand = y
+            }
+        }
+        if (topBand == -1 || botBand - topBand < max(24, (h * 0.08f).toInt())) return emptyList()
+
+        val ch = botBand - topBand + 1
+        val minColWhite = max(6, (ch * 0.35f).toInt())
+        val colWhite = IntArray(w)
+        for (x in 0 until w) {
+            var c = 0
+            var y = topBand
+            while (y <= botBand) {
+                if (isCardFaceWhite(pixels[y * w + x], relaxedWhite)) c += 1
+                y += 2
+            }
+            colWhite[x] = c * 2
+        }
+
+        val minCardW = max(16, (w * 0.028f).toInt())
+        val maxGap = max(1, (w * 0.002f).toInt())
+        val rawSegs = mutableListOf<Rect>()
+        var inSeg = false
+        var sx = 0
+        var gap = 0
+        for (x in 0 until w) {
+            if (colWhite[x] >= minColWhite) {
+                if (!inSeg) {
+                    inSeg = true
+                    sx = x
+                }
+                gap = 0
+            } else if (inSeg) {
+                gap += 1
+                if (gap > maxGap) {
+                    val ex = x - gap
+                    if (ex - sx >= minCardW) {
+                        rawSegs.add(Rect(sx, topBand, ex, botBand))
+                    }
+                    inSeg = false
+                }
+            }
+        }
+        if (inSeg && (w - 1 - sx) >= minCardW) {
+            rawSegs.add(Rect(sx, topBand, w - 1, botBand))
+        }
+        if (rawSegs.isEmpty()) return emptyList()
+
+        // Split any rare merged pair evenly using median single-card width
+        val widths = rawSegs.map { it.width() + 1 }.sorted()
+        val medW = widths[widths.size / 2].coerceAtLeast(1)
+        val out = mutableListOf<Rect>()
+        for (seg in rawSegs) {
+            val sw = seg.width() + 1
+            if (sw > (medW * 1.65f).toInt()) {
+                val n = max(2, Math.round(sw.toFloat() / medW.toFloat()))
+                for (k in 0 until n) {
+                    val ns = seg.left + (k * sw) / n
+                    val ne = seg.left + ((k + 1) * sw) / n - 1
+                    out.add(Rect(ns, seg.top, ne.coerceAtLeast(ns), seg.bottom))
+                }
+            } else {
+                out.add(seg)
+            }
+        }
+        return out
+    }
+
     private fun scanPkvPortraitHand(bmp: Bitmap, maxCards: Int, relaxedWhite: Boolean = false): List<String> {
         val w = bmp.width
         val h = bmp.height
-        if (w < 240 || h < 360) return emptyList()
+        if (min(w, h) < 240) return emptyList()
         val pixels = IntArray(w * h)
         bmp.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val cards = detectPkvHandBoxes(pixels, w, h, relaxedWhite = relaxedWhite)
+        val cards = if (w > h) {
+            detectPkvLandscapeHandBoxes(pixels, w, h, relaxedWhite = relaxedWhite)
+        } else {
+            detectPkvHandBoxes(pixels, w, h, relaxedWhite = relaxedWhite)
+        }
         if (cards.isEmpty()) return emptyList()
 
         val slots = mutableListOf<PkvCardSlot>()
@@ -2600,13 +2693,32 @@ object LocalCardReader {
     fun recognizeStripWithBoxesDetailed(bmp: Bitmap): StripReadResult {
         val w = bmp.width
         val h = bmp.height
-        if (w < 240 || h < 360) return StripReadResult(emptyList(), emptyList(), "small")
+        if (min(w, h) < 240) return StripReadResult(emptyList(), emptyList(), "small")
         val pixels = IntArray(w * h)
         bmp.getPixels(pixels, 0, w, 0, 0, w, h)
 
         var bestPairs: List<Pair<String, Rect>> = emptyList()
         var bestStripBoxes: List<Rect> = emptyList()
         var bestSource = "none"
+
+        // Primary for landscape tables: exact 1-row 13-card non-overlapping detector
+        if (w > h) {
+            for (relaxed in booleanArrayOf(false, true)) {
+                val lsBoxes = detectPkvLandscapeHandBoxes(pixels, w, h, relaxedWhite = relaxed)
+                if (lsBoxes.isNotEmpty()) {
+                    val res = readBoxesIntoCardPairs(bmp, pixels, w, h, lsBoxes, relaxedWhite = relaxed)
+                    if (res.size > bestPairs.size) {
+                        bestPairs = res
+                        bestStripBoxes = lsBoxes
+                        bestSource = if (relaxed) "ls_r" else "ls"
+                    }
+                    if (bestPairs.size >= 13) {
+                        return StripReadResult(bestPairs, bestStripBoxes, bestSource)
+                    }
+                }
+            }
+            return StripReadResult(bestPairs, bestStripBoxes, bestSource)
+        }
 
         for (relaxed in booleanArrayOf(false, true)) {
             val models = detectPkvBottomStripModels(pixels, w, h, relaxedWhite = relaxed)
@@ -4145,9 +4257,51 @@ class ScreenScanService : Service() {
         }
     }
 
-    private fun isRedOkButtonVisible(bmp: Bitmap): Boolean {
+    // Dynamically locates the bright red OK button center in BOTH landscape and portrait
+    // (landscape stops at x <= 0.756f to NEVER false-trigger on the right opponent's red card back at x >= 0.762f)
+    private fun findRedOkButtonCenter(bmp: Bitmap): Pair<Float, Float>? {
         val w = bmp.width
         val h = bmp.height
+        if (w <= 0 || h <= 0) return null
+        if (w > h) {
+            val x0 = (w * 0.60f).toInt().coerceIn(0, w - 1)
+            val x1 = (w * 0.756f).toInt().coerceIn(x0, w - 1)
+            val y0 = (h * 0.255f).toInt().coerceIn(0, h - 1)
+            val y1 = (h * 0.340f).toInt().coerceIn(y0, h - 1)
+            var sumX = 0L
+            var sumY = 0L
+            var hits = 0
+            var minX = x1
+            var maxX = x0
+            var minY = y1
+            var maxY = y0
+            var y = y0
+            while (y <= y1) {
+                var x = x0
+                while (x <= x1) {
+                    val p = bmp.getPixel(x, y)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    if (r > 145 && r - g > 70 && r - b > 70) {
+                        sumX += x
+                        sumY += y
+                        hits += 1
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                    x += 2
+                }
+                y += 2
+            }
+            if (hits >= 30 && (maxX - minX) >= (w * 0.028f).toInt() && (maxY - minY) <= (h * 0.085f).toInt()) {
+                return (sumX.toFloat() / hits.toFloat()) to (sumY.toFloat() / hits.toFloat())
+            }
+            return null
+        }
+
         val cx = (w * 0.74f).toInt().coerceIn(4, w - 5)
         val cy = (h * 0.295f).toInt().coerceIn(4, h - 5)
         var redHits = 0
@@ -4162,18 +4316,24 @@ class ScreenScanService : Service() {
                 }
             }
         }
-        return redHits >= 3
+        return if (redHits >= 3) cx.toFloat() to cy.toFloat() else null
     }
 
-    // Measures longest contiguous bright green countdown bar run fraction (0f..1f) near y = 0.72..0.90
+    private fun isRedOkButtonVisible(bmp: Bitmap): Boolean = findRedOkButtonCenter(bmp) != null
+
+    // Measures longest contiguous countdown bar run fraction (0f..1f)
+    // Landscape (y = 0.92..0.99, x = 0.36..0.65) tracks GREEN, YELLOW, AND RED bar colors so Mode Seri waits accurately to the end!
     private fun getGreenTimerBarFraction(bmp: Bitmap): Float {
         val w = bmp.width
         val h = bmp.height
-        val x0 = (w * 0.08f).toInt().coerceIn(0, w - 1)
-        val x1 = (w * 0.92f).toInt().coerceIn(x0, w - 1)
-        val y0 = (h * 0.72f).toInt().coerceIn(0, h - 1)
-        val y1 = (h * 0.90f).toInt().coerceIn(y0, h - 1)
-        val totalSpan = ((x1 - x0) / 3).coerceAtLeast(1)
+        val isLandscape = w > h
+        val x0 = (w * (if (isLandscape) 0.36f else 0.08f)).toInt().coerceIn(0, w - 1)
+        val x1 = (w * (if (isLandscape) 0.65f else 0.92f)).toInt().coerceIn(x0, w - 1)
+        val y0 = (h * (if (isLandscape) 0.92f else 0.72f)).toInt().coerceIn(0, h - 1)
+        val y1 = (h * (if (isLandscape) 0.99f else 0.90f)).toInt().coerceIn(y0, h - 1)
+        val stepX = if (isLandscape) 2 else 3
+        val stepY = if (isLandscape) 2 else 3
+        val totalSpan = ((x1 - x0) / stepX).coerceAtLeast(1)
         var bestRun = 0
         var y = y0
         while (y <= y1) {
@@ -4185,16 +4345,19 @@ class ScreenScanService : Service() {
                 val r = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
-                if (g > 130 && g - r > 45 && g - b > 45) {
+                val isGreenBar = g > 130 && g - r > 40 && g - b > 40
+                val isYellowBar = isLandscape && r > 165 && g > 145 && b < 100
+                val isRedBar = isLandscape && r > 165 && g < 110 && b < 95
+                if (isGreenBar || isYellowBar || isRedBar) {
                     curRun += 1
                     if (curRun > rowBest) rowBest = curRun
                 } else {
                     curRun = 0
                 }
-                x += 3
+                x += stepX
             }
             if (rowBest > bestRun) bestRun = rowBest
-            y += 3
+            y += stepY
         }
         return (bestRun.toFloat() / totalSpan.toFloat()).coerceIn(0f, 1f)
     }
@@ -4427,17 +4590,29 @@ class ScreenScanService : Service() {
                 }
 
                 val checkBmp = acquireFrameOrCached(useCacheIfEmpty = false)
-                val canTapOk = if (checkBmp != null) {
+                val checkBmpW = checkBmp?.width?.coerceAtLeast(1) ?: bmpW
+                val checkBmpH = checkBmp?.height?.coerceAtLeast(1) ?: bmpH
+                val okBmpCenter = if (checkBmp != null) {
                     try {
-                        isRedOkButtonVisible(checkBmp)
+                        findRedOkButtonCenter(checkBmp)
                     } finally {
                         checkBmp.recycle()
                     }
-                } else stillHasOk
+                } else null
+                val canTapOk = if (checkBmp != null) okBmpCenter != null else stillHasOk
+                val isLandscapeScreen = dm.widthPixels > dm.heightPixels
 
                 if (canTapOk && PkvAutoTapService.isReady() && !isPausedByUser) {
-                    val okX = dm.widthPixels * 0.74f
-                    val okY = dm.heightPixels * 0.295f
+                    val okX = if (okBmpCenter != null) {
+                        okBmpCenter.first * (dm.widthPixels.toFloat() / checkBmpW.toFloat())
+                    } else {
+                        dm.widthPixels * (if (isLandscapeScreen) 0.728f else 0.74f)
+                    }
+                    val okY = if (okBmpCenter != null) {
+                        okBmpCenter.second * (dm.heightPixels.toFloat() / checkBmpH.toFloat())
+                    } else {
+                        dm.heightPixels * (if (isLandscapeScreen) 0.300f else 0.295f)
+                    }
                     tapWithRetry(okX, okY, durationMs = 115L, maxAttempts = 2)
                     val extra = if (isSeriPlan && lastSeriResultSummary.isNotEmpty()) " · $lastSeriResultSummary" else ""
                     lastAutoArrangeStatus = "Selesai OK ($label)$extra"
