@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.5 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.6 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -202,8 +202,7 @@ class MainActivity : AppCompatActivity() {
             .replace(Regex("[^A-Z0-9]"), "").ifEmpty { "5396" }
 
     private fun currentServerUrl(): String =
-        etServerUrl.text.toString().trim()
-            .trimEnd('/').ifEmpty { ScreenScanService.DEFAULT_BASE_URL }
+        ScreenScanService.normalizeBaseUrl(etServerUrl.text.toString())
 
     private fun selectedRole(): String = when (rgRole.checkedRadioButtonId) {
         rbP2.id -> "p2"
@@ -282,13 +281,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.4 (Mode Seri + Susun Otomatis)"
+            text = "PKV Capsa 4 HP · v2.6 (Keliling + Seri + Anti-Bust)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Kalibrasi 52 kartu PKV + Susun Otomatis + Mode Seri Tim (0-0-0) · Terpisah dari Gaple"
+            text = "Kalibrasi 52 kartu PKV + Mode Keliling + Seri 0-0-0 / Anti-Bust · Auto-URL"
             setTextColor(Color.parseColor("#38BDF8"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -407,15 +406,15 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(etServerUrl)
         val tvServerWarn = TextView(this).apply {
-            text = "Perhatian: URL ais-pre/ais-dev sering kena HTTP 302 (butuh login ulang). Pakai https://capsa-susun-scanner.ai.studio agar 3 HP sinkron lancar!"
-            setTextColor(Color.parseColor("#FDE68A"))
+            text = "Otomatis terkunci ke https://capsa-susun-scanner.ai.studio (tidak perlu copy-paste URL lagi) agar 3 HP sinkron lancar!"
+            setTextColor(Color.parseColor("#6EE7B7"))
             textSize = 11f
-            setBackgroundColor(Color.parseColor("#3B2406"))
+            setBackgroundColor(Color.parseColor("#0F241D"))
             setPadding(dp(10), dp(8), dp(10), dp(8))
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.topMargin = dp(6)
             layoutParams = lp
-            visibility = if (ScreenScanService.DEFAULT_BASE_URL.contains("ais-pre-") || ScreenScanService.DEFAULT_BASE_URL.contains("ais-dev-")) View.VISIBLE else View.GONE
+            visibility = View.VISIBLE
         }
         root.addView(tvServerWarn)
 
@@ -479,10 +478,13 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE)
         prefs.getString("room", null)?.let { etRoomCode.setText(it) }
-        prefs.getString("serverUrl", null)?.let {
-            etServerUrl.setText(it)
-            tvServerWarn.visibility = if (it.contains("ais-pre-") || it.contains("ais-dev-")) View.VISIBLE else View.GONE
+        val savedRawUrl = prefs.getString("serverUrl", null).orEmpty()
+        val normalizedUrl = ScreenScanService.normalizeBaseUrl(savedRawUrl)
+        etServerUrl.setText(normalizedUrl)
+        if (savedRawUrl.trim().trimEnd('/') != normalizedUrl) {
+            prefs.edit().putString("serverUrl", normalizedUrl).apply()
         }
+        tvServerWarn.visibility = View.VISIBLE
         when (prefs.getString("slot", "p1")) {
             "p2" -> rgRole.check(rbP2.id)
             "p3" -> rgRole.check(rbP3.id)
@@ -2765,7 +2767,21 @@ object LocalCardReader {
 class ScreenScanService : Service() {
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://ais-pre-cpobxuy43ggs4nnfuq3hdb-221067954590.asia-northeast1.run.app"
+        const val DEFAULT_BASE_URL = "https://capsa-susun-scanner.ai.studio"
+        fun normalizeBaseUrl(raw: String?): String {
+            val cleaned = (raw ?: "").trim().trimEnd('/')
+            return if (
+                cleaned.isEmpty() ||
+                cleaned.contains("ais-dev-") ||
+                cleaned.contains("ais-pre-") ||
+                cleaned.contains("localhost") ||
+                cleaned.contains("127.0.0.1")
+            ) {
+                DEFAULT_BASE_URL
+            } else {
+                cleaned
+            }
+        }
         const val ACTION_START = "START_SCAN"
         const val ACTION_STOP = "STOP_SCAN"
         const val ACTION_SCAN_NOW = "SCAN_NOW"
@@ -2801,6 +2817,8 @@ class ScreenScanService : Service() {
     private var scanEngine = "local"
     @Volatile private var triggerMode = "auto"
     @Volatile private var tableMode = "lawan"
+    @Volatile private var currentStrategyMode = "normal"
+    @Volatile private var currentSeriStyle = "zero"
     @Volatile private var autoArrangeEnabled = true
     @Volatile private var lastKnownModeSeq = -1
     @Volatile private var lastSeriResultSummary = ""
@@ -2813,6 +2831,7 @@ class ScreenScanService : Service() {
     @Volatile private var latestSeriJson: JSONObject? = null
     @Volatile private var lastArrangedRoundKey = ""
     @Volatile private var lastArrangedHandKey = ""
+    @Volatile private var lastScannedPtsHandKey = ""
     @Volatile private var lastSeriPollAt = 0L
     @Volatile private var lastSeriResyncAt = 0L
     @Volatile private var lastSeriErrToastAt = 0L
@@ -2943,6 +2962,7 @@ class ScreenScanService : Service() {
                 autoArrangeEnabled = !autoArrangeEnabled
                 lastArrangedRoundKey = ""
                 lastArrangedHandKey = ""
+                lastScannedPtsHandKey = ""
                 autoArrangeFailCount = 0
                 lastAutoArrangeRetryAt = 0L
                 getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putBoolean("autoArrange", autoArrangeEnabled).apply()
@@ -2959,7 +2979,7 @@ class ScreenScanService : Service() {
                 triggerMode = intent.getStringExtra(EXTRA_TRIGGER_MODE) ?: "auto"
                 tableMode = intent.getStringExtra(EXTRA_TABLE_MODE) ?: "lawan"
                 autoArrangeEnabled = intent.getBooleanExtra(EXTRA_AUTO_ARRANGE, true)
-                baseUrl = (intent.getStringExtra(EXTRA_SERVER_URL) ?: DEFAULT_BASE_URL).trimEnd('/')
+                baseUrl = normalizeBaseUrl(intent.getStringExtra(EXTRA_SERVER_URL))
                 if (tableMode == "seri") {
                     triggerExecutor.execute { postSeriMode("seri") }
                 }
@@ -3135,20 +3155,23 @@ class ScreenScanService : Service() {
                     bg.setStroke(dp(2), Color.parseColor("#CBD5E1"))
                 }
                 tableMode == "seri" -> {
+                    val isAntiBust = currentSeriStyle == "antibust"
+                    val shortTag = if (isAntiBust) "AB" else "SERI"
                     val line2 = when {
                         lastSeriHttpCode in 300..399 -> "LOGIN!"
                         lastSeriHttpErr.isNotEmpty() -> "ERR"
                         isArranging.get() -> "SUSUN"
                         autoArrangeEnabled && !PkvAutoTapService.isReady() -> "NO ACC"
-                        lastSeriExactZero && cardCount >= 13 -> "SERI 0"
-                        cardCount >= 13 -> "SERI $lastSeriFullCount/3"
+                        lastSeriExactZero && cardCount >= 13 -> if (isAntiBust) "AB OK" else "SERI 0"
+                        cardCount >= 13 -> "$shortTag $lastSeriFullCount/3"
                         cardCount > 0 -> "S $cardCount/13"
-                        else -> "SERI $lastSeriFullCount/3"
+                        else -> "$shortTag $lastSeriFullCount/3"
                     }
                     coin.text = "${slot.uppercase()}\n$line2"
                     val coinBg = when {
                         lastSeriHttpCode in 300..399 || lastSeriHttpErr.isNotEmpty() -> "#B91C1C"
                         autoArrangeEnabled && !PkvAutoTapService.isReady() -> "#B45309"
+                        isAntiBust -> "#0F766E"
                         else -> "#6D28D9"
                     }
                     bg.setColor(Color.parseColor(coinBg))
@@ -3160,7 +3183,8 @@ class ScreenScanService : Service() {
                     bg.setStroke(dp(2), Color.parseColor("#FDE68A"))
                 }
                 isKing && cardCount >= 13 -> {
-                    coin.text = "RAJA\n${slot.uppercase()}"
+                    val kingLine = if (currentStrategyMode == "keliling") "RAJA-K" else "RAJA"
+                    coin.text = "$kingLine\n${slot.uppercase()}"
                     bg.setColor(Color.parseColor("#B45309"))
                     bg.setStroke(dp(2), Color.parseColor("#FDE047"))
                 }
@@ -3273,6 +3297,11 @@ class ScreenScanService : Service() {
 
                 val strat = data.optJSONObject("strategy")
                 val autoSusun = data.optJSONObject("autoSusun")
+                val stratMode = strat?.optString("strategyMode", data.optString("strategyMode", currentStrategyMode)) ?: currentStrategyMode
+                val isKelilingMode = stratMode == "keliling"
+                val modeTag = if (isKelilingMode) "KELILING" else "NORMAL"
+                val isAntiBust = currentSeriStyle == "antibust"
+                val seriLabel = if (isAntiBust) "ANTI-BUST" else "SERI 0-0-0"
                 val kingSlot = strat?.optString("kingSlot", "").orEmpty()
                 val isKing = kingSlot.equals(slot, ignoreCase = true)
                 val kingReason = strat?.optString("kingReason", "").orEmpty()
@@ -3301,12 +3330,12 @@ class ScreenScanService : Service() {
 
                 val titleTv = TextView(this).apply {
                     text = when {
-                        tableMode == "seri" -> "MODE SERI · ${slot.uppercase()} (0-0-0)"
-                        isKing -> "RAJA PKV: KAMU (${slot.uppercase()})"
-                        kingSlot.isNotEmpty() -> "RAJA PKV: ${kingSlot.uppercase()} · Kamu ${slot.uppercase()}"
-                        else -> "SUSUN OTOMATIS ${slot.uppercase()}"
+                        tableMode == "seri" -> "$seriLabel · ${slot.uppercase()}"
+                        isKing -> "RAJA ($modeTag): ${slot.uppercase()}"
+                        kingSlot.isNotEmpty() -> "RAJA: ${kingSlot.uppercase()} · ${slot.uppercase()} ($modeTag)"
+                        else -> "SUSUN ${slot.uppercase()} ($modeTag)"
                     }
-                    setTextColor(Color.parseColor(if (tableMode == "seri") "#DDD6FE" else if (isKing) "#FDE047" else "#6EE7B7"))
+                    setTextColor(Color.parseColor(if (tableMode == "seri") (if (isAntiBust) "#5EEAD4" else "#DDD6FE") else if (isKing) "#FDE047" else "#6EE7B7"))
                     textSize = 13f
                     setTypeface(null, Typeface.BOLD)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -3356,7 +3385,7 @@ class ScreenScanService : Service() {
                     setPadding(0, 0, 0, dp(7))
                 }
                 val btnModeToggle = TextView(this).apply {
-                    text = if (tableMode == "seri") "MODE: SERI 0-0-0" else "MODE: LAWAN"
+                    text = if (tableMode == "seri") "MODE: $seriLabel" else "MODE: LAWAN ($modeTag)"
                     setTextColor(Color.WHITE)
                     textSize = 11f
                     setTypeface(null, Typeface.BOLD)
@@ -3364,7 +3393,7 @@ class ScreenScanService : Service() {
                     setPadding(dp(8), dp(6), dp(8), dp(6))
                     background = GradientDrawable().apply {
                         cornerRadius = dp(7).toFloat()
-                        setColor(Color.parseColor(if (tableMode == "seri") "#6D28D9" else "#0284C7"))
+                        setColor(Color.parseColor(if (tableMode == "seri") (if (isAntiBust) "#0F766E" else "#6D28D9") else "#0284C7"))
                     }
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginEnd = dp(5)
@@ -3374,6 +3403,7 @@ class ScreenScanService : Service() {
                         tableMode = next
                         lastArrangedRoundKey = ""
                         lastArrangedHandKey = ""
+                        lastScannedPtsHandKey = ""
                         autoArrangeFailCount = 0
                         lastAutoArrangeRetryAt = 0L
                         seriWaitFor3StartedAt = 0L
@@ -3388,6 +3418,37 @@ class ScreenScanService : Service() {
                         showStrategyPanel(data)
                     }
                 }
+                toggleBar.addView(btnModeToggle)
+                if (tableMode == "seri") {
+                    val btnSeriStyle = TextView(this).apply {
+                        text = if (isAntiBust) "ANTI-BUST" else "0-0-0"
+                        setTextColor(Color.WHITE)
+                        textSize = 10.5f
+                        setTypeface(null, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setPadding(dp(7), dp(6), dp(7), dp(6))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(7).toFloat()
+                            setColor(Color.parseColor(if (isAntiBust) "#14B8A6" else "#7C3AED"))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.72f).apply {
+                            marginEnd = dp(5)
+                        }
+                        setOnClickListener {
+                            val nextStyle = if (currentSeriStyle == "antibust") "zero" else "antibust"
+                            currentSeriStyle = nextStyle
+                            lastArrangedRoundKey = ""
+                            lastArrangedHandKey = ""
+                            lastScannedPtsHandKey = ""
+                            autoArrangeFailCount = 0
+                            lastAutoArrangeRetryAt = 0L
+                            updateFloatingCoin(lastCardsCount)
+                            triggerExecutor.execute { postSeriStyle(nextStyle, activate = true) }
+                            showStrategyPanel(data)
+                        }
+                    }
+                    toggleBar.addView(btnSeriStyle)
+                }
                 val btnAutoToggle = TextView(this).apply {
                     text = if (autoArrangeEnabled) "AUTO: ON" else "AUTO: OFF"
                     setTextColor(Color.WHITE)
@@ -3399,11 +3460,12 @@ class ScreenScanService : Service() {
                         cornerRadius = dp(7).toFloat()
                         setColor(Color.parseColor(if (autoArrangeEnabled) "#059669" else "#475569"))
                     }
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f)
                     setOnClickListener {
                         autoArrangeEnabled = !autoArrangeEnabled
                         lastArrangedRoundKey = ""
                         lastArrangedHandKey = ""
+                        lastScannedPtsHandKey = ""
                         autoArrangeFailCount = 0
                         lastAutoArrangeRetryAt = 0L
                         getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putBoolean("autoArrange", autoArrangeEnabled).apply()
@@ -3411,7 +3473,6 @@ class ScreenScanService : Service() {
                         showStrategyPanel(data)
                     }
                 }
-                toggleBar.addView(btnModeToggle)
                 toggleBar.addView(btnAutoToggle)
                 container.addView(toggleBar)
 
@@ -3515,9 +3576,10 @@ class ScreenScanService : Service() {
                             if (isKing) "#3B2F0B" else "#13201B"
                         )
                         banner.addView(TextView(this).apply {
-                            text = kingReason
+                            val modeBanner = if (isKelilingMode) "[MODE RAJA TEMBAK KELILING]\n" else "[MODE NORMAL · PKV v2.6]\n"
+                            text = modeBanner + kingReason
                             setTextColor(Color.parseColor(if (isKing) "#FEF08A" else "#E2E8F0"))
-                            textSize = 11.5f
+                            textSize = 11.2f
                             setTypeface(null, Typeface.BOLD)
                         })
                     }
@@ -3527,7 +3589,16 @@ class ScreenScanService : Service() {
                         myBox.addView(TextView(this).apply {
                             val sp = myPlayer.optString("specialHand", "")
                             val sum = myPlayer.optString("summary", "")
+                            val kelRole = myPlayer.optString("kelilingRole", "")
+                            val setorOk = myPlayer.optBoolean("losesToKing3Zero", false)
+                            val roleLabel = when {
+                                isKelilingMode && (kelRole == "raja" || kelRole == "king" || isKing) -> " · RAJA KELILING"
+                                isKelilingMode && setorOk -> " · PENDAMPING (Setor 3-0)"
+                                isKelilingMode -> " · PENDAMPING"
+                                else -> ""
+                            }
                             text = "SUSUNAN ${slot.uppercase()} (LAWAN INDUK)" +
+                                roleLabel +
                                 (if (sp.isNotEmpty()) " · $sp" else "") +
                                 (if (sum.isNotEmpty()) "\n$sum" else "")
                             setTextColor(Color.parseColor("#6EE7B7"))
@@ -3594,7 +3665,15 @@ class ScreenScanService : Service() {
                                 val pts = pObj.optInt("netPoints", 0)
                                 val wins = pObj.optInt("wins", 0)
                                 val ptsStr = if (pts >= 0) "+$pts" else "$pts"
-                                val crown = if (sKey == kingSlot) "RAJA " else ""
+                                val kelRole = pObj.optString("kelilingRole", "")
+                                val setorOk = pObj.optBoolean("losesToKing3Zero", false)
+                                val crown = when {
+                                    sKey == kingSlot && isKelilingMode -> "RAJA-K "
+                                    sKey == kingSlot -> "RAJA "
+                                    isKelilingMode && (kelRole == "raja" || kelRole == "king") -> "RAJA-K "
+                                    isKelilingMode && setorOk -> "S3-0 "
+                                    else -> ""
+                                }
                                 parts.add("#${i + 1} $crown${sKey.uppercase()} (${wins}/3 · $ptsStr)")
                             }
                         }
@@ -3751,6 +3830,8 @@ class ScreenScanService : Service() {
                 val txt = conn.inputStream.bufferedReader().use { it.readText() }
                 val obj = JSONObject(txt)
                 val hasInduk = obj.optBoolean("hasInduk", false)
+                val stratMode = obj.optString("strategyMode", currentStrategyMode)
+                currentStrategyMode = stratMode
                 val strat = obj.optJSONObject("strategy")
                 val king = strat?.optString("kingSlot", "").orEmpty()
                 currentKingSlot = king
@@ -3758,10 +3839,11 @@ class ScreenScanService : Service() {
                 updateFloatingCoin(lastCardsCount)
                 if (hasInduk && king.isNotEmpty()) {
                     mainHandler.post {
+                        val modeLabel = if (stratMode == "keliling") "Keliling" else "Normal"
                         val msg = if (king.equals(slot, ignoreCase = true)) {
-                            "KAMU JADI RAJA (${slot.uppercase()})! Lihat panel susunan."
+                            "KAMU JADI RAJA ($modeLabel · ${slot.uppercase()})!"
                         } else {
-                            "Induk disusun · RAJA: ${king.uppercase()}"
+                            "Induk disusun ($modeLabel) · RAJA: ${king.uppercase()}"
                         }
                         updateStatus(msg)
                     }
@@ -3817,9 +3899,14 @@ class ScreenScanService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val modeSubLabel = if (tableMode == "seri") {
+            if (currentSeriStyle == "antibust") "ANTI-BUST" else "SERI 0-0-0"
+        } else {
+            if (currentStrategyMode == "keliling") "KELILING" else "NORMAL"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.5 · $slot ($roomCode) · ${tableMode.uppercase()}")
+            .setContentTitle("PKV v2.6 · $slot ($roomCode) · $modeSubLabel")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -3946,6 +4033,11 @@ class ScreenScanService : Service() {
                         val rSeq = obj.optInt("resetSeq", 0)
                         val iSeq = obj.optInt("indukSeq", 0)
                         val sRev = obj.optString("strategyRev", "")
+                        val srvStratMode = obj.optString("strategyMode", currentStrategyMode)
+                        if (srvStratMode != currentStrategyMode) {
+                            currentStrategyMode = srvStratMode
+                            updateFloatingCoin(lastCardsCount)
+                        }
                         if (lastKnownResetSeq == -1) {
                             lastKnownResetSeq = rSeq
                         } else if (rSeq != lastKnownResetSeq) {
@@ -3956,6 +4048,7 @@ class ScreenScanService : Service() {
                             latestStrategyJson = null
                             lastArrangedRoundKey = ""
                             lastArrangedHandKey = ""
+                            lastScannedPtsHandKey = ""
                             seriSyncStartedAt = 0L
                             seriWaitFor3StartedAt = 0L
                             autoArrangeFailCount = 0
@@ -4093,6 +4186,41 @@ class ScreenScanService : Service() {
         }
     }
 
+    private fun postSeriStyle(style: String, activate: Boolean = false) {
+        try {
+            val conn = (URL("$baseUrl/api/pkv/seri/$roomCode/action").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+                doOutput = true
+            }
+            val body = JSONObject().apply {
+                put("type", "style:set")
+                put("seriStyle", style)
+                if (activate) put("activate", true)
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            val code = conn.responseCode
+            try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+            } catch (_: Exception) {
+            }
+            conn.disconnect()
+            if (code in 200..299) {
+                lastSeriHttpCode = code
+                lastSeriHttpErr = ""
+            } else {
+                reportSeriHttpIssue(code, "style:set ditolak")
+            }
+        } catch (e: Exception) {
+            reportSeriHttpIssue(0, e.message ?: "koneksi style gagal")
+        }
+    }
+
     private fun pushCardsToSeriRoom(cards: List<String>) {
         if (cards.size != 13) return
         try {
@@ -4148,13 +4276,23 @@ class ScreenScanService : Service() {
                 val obj = JSONObject(txt)
                 latestSeriJson = obj
                 val serverMode = obj.optString("mode", "lawan")
+                val serverStyle = obj.optString("seriStyle", "zero")
                 val modeSeq = obj.optInt("modeSeq", 0)
+                if (serverStyle != currentSeriStyle) {
+                    currentSeriStyle = serverStyle
+                    lastArrangedRoundKey = ""
+                    lastArrangedHandKey = ""
+                    lastScannedPtsHandKey = ""
+                    autoArrangeFailCount = 0
+                    updateFloatingCoin(lastCardsCount)
+                }
                 if (lastKnownModeSeq == -1) {
                     lastKnownModeSeq = modeSeq
                     if (modeSeq > 0 && serverMode != tableMode) {
                         tableMode = serverMode
                         lastArrangedRoundKey = ""
                         lastArrangedHandKey = ""
+                        lastScannedPtsHandKey = ""
                         getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
                     }
                 } else if (modeSeq != lastKnownModeSeq) {
@@ -4163,6 +4301,7 @@ class ScreenScanService : Service() {
                         tableMode = serverMode
                         lastArrangedRoundKey = ""
                         lastArrangedHandKey = ""
+                        lastScannedPtsHandKey = ""
                         autoArrangeFailCount = 0
                         seriWaitFor3StartedAt = 0L
                         getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
@@ -4172,6 +4311,7 @@ class ScreenScanService : Service() {
                     tableMode = serverMode
                     lastArrangedRoundKey = ""
                     lastArrangedHandKey = ""
+                    lastScannedPtsHandKey = ""
                     updateFloatingCoin(lastCardsCount)
                 }
 
@@ -4619,8 +4759,9 @@ class ScreenScanService : Service() {
 
                 lastArrangedRoundKey = roundKey
                 lastArrangedHandKey = handKey
+                lastScannedPtsHandKey = handKey
                 autoArrangeFailCount = 0
-                val label = if (isSeriPlan) "SERI" else "AUTO"
+                val label = if (isSeriPlan) (if (currentSeriStyle == "antibust") "ANTI-BUST" else "SERI") else (if (currentStrategyMode == "keliling") "KELILING" else "AUTO")
                 lastAutoArrangeStatus = "Menyusun 13 kartu ($label)..."
                 updateFloatingCoin(lastCardsCount)
                 mainHandler.post {
