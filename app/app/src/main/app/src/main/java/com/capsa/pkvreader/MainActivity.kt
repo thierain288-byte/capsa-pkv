@@ -666,6 +666,9 @@ class MainActivity : AppCompatActivity() {
         fun getEngineMode(): String = activeEngineMode
 
         @JavascriptInterface
+        fun getGamePlatform(): String = "pkv"
+
+        @JavascriptInterface
         fun scanBase64(base64: String, platform: String, maxCards: Int): String {
             return try {
                 val clean = base64.substringAfter(",")
@@ -695,7 +698,7 @@ class MainActivity : AppCompatActivity() {
         val serverUrl = currentServerUrl()
         val room = currentRoomCode()
         val engine = selectedEngine()
-        val indukUrl = "$serverUrl/induk?room=$room&apk=1&engine=$engine"
+        val indukUrl = "$serverUrl/induk?room=$room&apk=1&engine=$engine&game=pkv"
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val box = LinearLayout(this).apply {
