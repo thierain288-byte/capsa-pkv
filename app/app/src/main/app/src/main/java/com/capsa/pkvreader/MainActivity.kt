@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.6 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.7 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.6 (Keliling + Seri + Anti-Bust)"
+            text = "PKV Capsa 4 HP · v2.7 (Fix LAWAN OFF + Reset Meja)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -2824,6 +2824,7 @@ class ScreenScanService : Service() {
     @Volatile private var currentSeriStyle = "zero"
     @Volatile private var autoArrangeEnabled = true
     @Volatile private var lastKnownModeSeq = -1
+    @Volatile private var lastKnownSeriResetSeq = -1
     @Volatile private var lastSeriResultSummary = ""
     @Volatile private var lastSeriExactZero = false
     @Volatile private var lastSeriFullCount = 0
@@ -2983,9 +2984,6 @@ class ScreenScanService : Service() {
                 tableMode = intent.getStringExtra(EXTRA_TABLE_MODE) ?: "lawan"
                 autoArrangeEnabled = intent.getBooleanExtra(EXTRA_AUTO_ARRANGE, true)
                 baseUrl = normalizeBaseUrl(intent.getStringExtra(EXTRA_SERVER_URL))
-                if (tableMode == "seri") {
-                    triggerExecutor.execute { postSeriMode("seri") }
-                }
 
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -3579,7 +3577,7 @@ class ScreenScanService : Service() {
                             if (isKing) "#3B2F0B" else "#13201B"
                         )
                         banner.addView(TextView(this).apply {
-                            val modeBanner = if (isKelilingMode) "[MODE RAJA TEMBAK KELILING]\n" else "[MODE NORMAL · PKV v2.6]\n"
+                            val modeBanner = if (isKelilingMode) "[MODE RAJA TEMBAK KELILING]\n" else "[MODE NORMAL · PKV v2.7]\n"
                             text = modeBanner + kingReason
                             setTextColor(Color.parseColor(if (isKing) "#FEF08A" else "#E2E8F0"))
                             textSize = 11.2f
@@ -3833,6 +3831,7 @@ class ScreenScanService : Service() {
                 val txt = conn.inputStream.bufferedReader().use { it.readText() }
                 val obj = JSONObject(txt)
                 val hasInduk = obj.optBoolean("hasInduk", false)
+                val iSeq = obj.optInt("indukSeq", lastKnownIndukSeq)
                 val stratMode = obj.optString("strategyMode", currentStrategyMode)
                 currentStrategyMode = stratMode
                 val strat = obj.optJSONObject("strategy")
@@ -3840,20 +3839,41 @@ class ScreenScanService : Service() {
                 currentKingSlot = king
                 latestStrategyJson = obj
                 updateFloatingCoin(lastCardsCount)
+
+                val myPlayer = strat?.optJSONObject("players")?.optJSONObject(slot)
+                val bArr = cardArrayToList(myPlayer?.optJSONArray("bottom"))
+                val mArr = cardArrayToList(myPlayer?.optJSONArray("middle"))
+                val tArr = cardArrayToList(myPlayer?.optJSONArray("top"))
+                val has13Plan = hasInduk && myPlayer != null && bArr.size == 5 && mArr.size == 5 && tArr.size == 3
+                val indukAutoKey = if (has13Plan) {
+                    "induk:${roundGeneration.get()}:$iSeq:$stratMode:${(bArr + mArr + tArr).joinToString(",")}"
+                } else ""
+                val myHandKey = if (has13Plan) (bArr + mArr + tArr).sorted().joinToString(",") else ""
+                val canAutoRunFromInduk = has13Plan &&
+                    slot != "induk" &&
+                    autoArrangeEnabled &&
+                    PkvAutoTapService.isReady() &&
+                    !isPausedByUser &&
+                    lastCardsCount >= 13 &&
+                    indukAutoKey != lastArrangedRoundKey
+
                 if (hasInduk && king.isNotEmpty()) {
                     mainHandler.post {
                         val modeLabel = if (stratMode == "keliling") "Keliling" else "Normal"
-                        val msg = if (king.equals(slot, ignoreCase = true)) {
-                            "KAMU JADI RAJA ($modeLabel · ${slot.uppercase()})!"
-                        } else {
-                            "Induk disusun ($modeLabel) · RAJA: ${king.uppercase()}"
+                        val msg = when {
+                            canAutoRunFromInduk -> "Induk terkirim ($modeLabel) — otomatis menyusun ${slot.uppercase()}..."
+                            king.equals(slot, ignoreCase = true) -> "KAMU JADI RAJA ($modeLabel · ${slot.uppercase()})!"
+                            else -> "Induk disusun ($modeLabel) · RAJA: ${king.uppercase()}"
                         }
                         updateStatus(msg)
                     }
                 } else if (!hasInduk && onlyIfInduk) {
                     mainHandler.post { removeStrategyPanelImmediate() }
                 }
-                if (openPanel && (!onlyIfInduk || hasInduk)) {
+
+                if (canAutoRunFromInduk && myPlayer != null) {
+                    tryTriggerAutoArrange(myPlayer, indukAutoKey, myHandKey, false)
+                } else if (openPanel && (!onlyIfInduk || hasInduk)) {
                     showStrategyPanel(obj)
                 }
             }
@@ -3909,7 +3929,7 @@ class ScreenScanService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.6 · $slot ($roomCode) · $modeSubLabel")
+            .setContentTitle("PKV v2.7 · $slot ($roomCode) · $modeSubLabel")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -4281,41 +4301,78 @@ class ScreenScanService : Service() {
                 val serverMode = obj.optString("mode", "lawan")
                 val serverStyle = obj.optString("seriStyle", "zero")
                 val modeSeq = obj.optInt("modeSeq", 0)
+                val seriResetSeq = obj.optInt("resetSeq", 0)
+                if (lastKnownSeriResetSeq == -1) {
+                    lastKnownSeriResetSeq = seriResetSeq
+                } else if (seriResetSeq != lastKnownSeriResetSeq) {
+                    lastKnownSeriResetSeq = seriResetSeq
+                    val prevRoundCards = when {
+                        lastSyncedFullCards.isNotEmpty() -> lastSyncedFullCards.toSet()
+                        lastSentCardsSet.isNotEmpty() -> lastSentCardsSet
+                        else -> emptySet()
+                    }
+                    blockedResetSigSet = prevRoundCards
+                    awaitingPostResetClear = prevRoundCards.isNotEmpty()
+                    lastArrangedRoundKey = ""
+                    lastArrangedHandKey = ""
+                    lastScannedPtsHandKey = ""
+                    seriSyncStartedAt = 0L
+                    seriWaitFor3StartedAt = 0L
+                    autoArrangeFailCount = 0
+                    lastAutoArrangeRetryAt = 0L
+                    lastAutoArrangeStatus = ""
+                    roundGeneration.incrementAndGet()
+                    roundLocked = false
+                    lastRoundLockedAt = 0L
+                    newRoundEmptyGridStreak = 0
+                    lastArrangeFinishedAt = 0L
+                    rotationLocked = false
+                    staticRescanCount = 0
+                    emptyScanStreak = 0
+                    noCardsStreak = 0
+                    lastSentSignature = ""
+                    lastSentCardsSet = emptySet()
+                    lastCardsCount = 0
+                    lastSyncedFullCards = emptyList()
+                    pendingRetryCards = null
+                    prevThumb = null
+                    updateFloatingCoin(0)
+                    mainHandler.post {
+                        removeStrategyPanelImmediate()
+                        updateStatus(
+                            if (awaitingPostResetClear) "Meja di-reset, menunggu ronde PKV baru ($slot)"
+                            else "Meja di-reset, siap ronde PKV baru ($slot)"
+                        )
+                    }
+                    return
+                }
+                var modeChanged = false
                 if (serverStyle != currentSeriStyle) {
                     currentSeriStyle = serverStyle
+                    modeChanged = true
+                }
+                if (lastKnownModeSeq == -1 || modeSeq != lastKnownModeSeq) {
+                    lastKnownModeSeq = modeSeq
+                }
+                if (serverMode != tableMode) {
+                    tableMode = serverMode
+                    getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
+                    modeChanged = true
+                }
+                if (modeChanged) {
                     lastArrangedRoundKey = ""
                     lastArrangedHandKey = ""
                     lastScannedPtsHandKey = ""
                     autoArrangeFailCount = 0
+                    seriSyncStartedAt = 0L
+                    seriWaitFor3StartedAt = 0L
                     updateFloatingCoin(lastCardsCount)
-                }
-                if (lastKnownModeSeq == -1) {
-                    lastKnownModeSeq = modeSeq
-                    if (modeSeq > 0 && serverMode != tableMode) {
-                        tableMode = serverMode
-                        lastArrangedRoundKey = ""
-                        lastArrangedHandKey = ""
-                        lastScannedPtsHandKey = ""
-                        getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
+                    val modeMsg = when {
+                        tableMode == "lawan" -> "Mode meja: LAWAN (OFF · manual)"
+                        currentSeriStyle == "antibust" -> "Mode meja: ANTI-BUST aktif"
+                        else -> "Mode meja: SERI 0-0-0 aktif"
                     }
-                } else if (modeSeq != lastKnownModeSeq) {
-                    lastKnownModeSeq = modeSeq
-                    if (serverMode != tableMode) {
-                        tableMode = serverMode
-                        lastArrangedRoundKey = ""
-                        lastArrangedHandKey = ""
-                        lastScannedPtsHandKey = ""
-                        autoArrangeFailCount = 0
-                        seriWaitFor3StartedAt = 0L
-                        getSharedPreferences("capsa_pkv_prefs", MODE_PRIVATE).edit().putString("tableMode", serverMode).apply()
-                        updateFloatingCoin(lastCardsCount)
-                    }
-                } else if (modeSeq > 0 && serverMode != tableMode) {
-                    tableMode = serverMode
-                    lastArrangedRoundKey = ""
-                    lastArrangedHandKey = ""
-                    lastScannedPtsHandKey = ""
-                    updateFloatingCoin(lastCardsCount)
+                    mainHandler.post { updateStatus(modeMsg) }
                 }
 
                 val resObj = obj.optJSONObject("result")
@@ -4335,19 +4392,21 @@ class ScreenScanService : Service() {
                 val fullCount = obj.optInt("fullCount", 0)
                 lastSeriFullCount = fullCount
 
-                // Self-healing sync: if we already read 13/13 locally but server Seri room lacks our slot, push it right back
+                // Self-healing sync: only in SERI mode and NEVER after Reset Meja/Ronde while awaiting new cards
                 val now = System.currentTimeMillis()
                 val myServerCount = obj.optJSONObject("slotCounts")?.optInt(slot, 0) ?: 0
-                if (slot != "induk" && lastSyncedFullCards.size == 13 && myServerCount < 13 && now - lastSeriResyncAt >= 1500L) {
+                if (tableMode == "seri" && !awaitingPostResetClear && slot != "induk" && lastSyncedFullCards.size == 13 && myServerCount < 13 && now - lastSeriResyncAt >= 1500L) {
                     lastSeriResyncAt = now
                     val handCopy = lastSyncedFullCards.toList()
                     triggerExecutor.execute { pushCardsToSeriRoom(handCopy) }
                 }
 
-                if (autoArrangeEnabled && !isPausedByUser && slot != "induk" && lastSyncedFullCards.size == 13) {
+                // Auto-arrange from Seri polling runs STRICTLY in SERI / ANTI-BUST mode.
+                // In LAWAN (OFF) mode, phones stay at 13/13 so the player arranges manually or follows Induk strategy.
+                if (tableMode == "seri" && autoArrangeEnabled && !isPausedByUser && slot != "induk" && lastSyncedFullCards.size == 13) {
                     if (!PkvAutoTapService.isReady()) {
                         lastAutoArrangeStatus = "Izin Aksesibilitas belum aktif!"
-                        if (tableMode == "seri" && now - lastNoAccToastAt >= 6000L) {
+                        if (now - lastNoAccToastAt >= 6000L) {
                             lastNoAccToastAt = now
                             mainHandler.post {
                                 updateStatus("Auto berhenti: Aktifkan Izin Aksesibilitas 'PKV Capsa 4HP' di pengaturan HP!")
@@ -4356,46 +4415,40 @@ class ScreenScanService : Service() {
                     } else {
                         val myHandKey = lastSyncedFullCards.sorted().joinToString(",")
                         if (lastArrangedHandKey != myHandKey && autoArrangeFailCount < 25 && now - lastAutoArrangeRetryAt >= 650L) {
-                            if (tableMode == "seri") {
-                                if (fullCount >= 3) {
-                                    seriWaitFor3StartedAt = 0L
+                            if (fullCount >= 3) {
+                                seriWaitFor3StartedAt = 0L
+                                val myPlan = resObj?.optJSONObject("plans")?.optJSONObject(slot)
+                                if (myPlan != null) {
+                                    tryTriggerAutoArrange(myPlan, "seri:3:${myHandKey}", myHandKey, true)
+                                }
+                            } else if (fullCount == 2) {
+                                if (seriWaitFor3StartedAt == 0L) seriWaitFor3StartedAt = now
+                                val waitedMs = now - seriWaitFor3StartedAt
+                                if (waitedMs < 5500L) {
+                                    lastAutoArrangeStatus = "Sinkron 2/3 HP — menunggu HP ke-3..."
+                                } else {
                                     val myPlan = resObj?.optJSONObject("plans")?.optJSONObject(slot)
                                     if (myPlan != null) {
-                                        tryTriggerAutoArrange(myPlan, "seri:3:${myHandKey}", myHandKey, true)
-                                    }
-                                } else if (fullCount == 2) {
-                                    if (seriWaitFor3StartedAt == 0L) seriWaitFor3StartedAt = now
-                                    val waitedMs = now - seriWaitFor3StartedAt
-                                    if (waitedMs < 5500L) {
-                                        lastAutoArrangeStatus = "Sinkron 2/3 HP — menunggu HP ke-3..."
-                                    } else {
-                                        val myPlan = resObj?.optJSONObject("plans")?.optJSONObject(slot)
-                                        if (myPlan != null) {
-                                            tryTriggerAutoArrange(myPlan, "seri:2:${myHandKey}", myHandKey, true)
-                                        }
-                                    }
-                                } else if (fullCount == 1) {
-                                    if (seriSyncStartedAt == 0L) seriSyncStartedAt = now
-                                    val waitedMs = now - seriSyncStartedAt
-                                    if (waitedMs < 6500L) {
-                                        lastAutoArrangeStatus = "Sinkron 1/3 HP — menunggu teman..."
-                                    } else {
-                                        val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
-                                        if (singlePlan != null) {
-                                            tryTriggerAutoArrange(singlePlan, "seri_fb:${myHandKey}", myHandKey, false)
-                                        }
+                                        tryTriggerAutoArrange(myPlan, "seri:2:${myHandKey}", myHandKey, true)
                                     }
                                 }
-                            } else {
-                                seriSyncStartedAt = 0L
-                                seriWaitFor3StartedAt = 0L
-                                val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
-                                if (singlePlan != null) {
-                                    tryTriggerAutoArrange(singlePlan, "lawan:${myHandKey}", myHandKey, false)
+                            } else if (fullCount == 1) {
+                                if (seriSyncStartedAt == 0L) seriSyncStartedAt = now
+                                val waitedMs = now - seriSyncStartedAt
+                                if (waitedMs < 6500L) {
+                                    lastAutoArrangeStatus = "Sinkron 1/3 HP — menunggu teman..."
+                                } else {
+                                    val singlePlan = obj.optJSONObject("singlePlans")?.optJSONObject(slot)
+                                    if (singlePlan != null) {
+                                        tryTriggerAutoArrange(singlePlan, "seri_fb:${myHandKey}", myHandKey, false)
+                                    }
                                 }
                             }
                         }
                     }
+                } else {
+                    seriSyncStartedAt = 0L
+                    seriWaitFor3StartedAt = 0L
                 }
                 updateFloatingCoin(lastCardsCount)
             } else {
@@ -5586,6 +5639,7 @@ class ScreenScanService : Service() {
         lastSeriExactZero = false
         lastSeriResultSummary = ""
         lastKnownModeSeq = -1
+        lastKnownSeriResetSeq = -1
         pollRunnable?.let { mainHandler.removeCallbacks(it) }
         pollRunnable = null
         mainHandler.post {
