@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.7 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.8 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.7 (Fix LAWAN OFF + Reset Meja)"
+            text = "PKV Capsa 4 HP · v2.8 (Timer Live + LAWAN OFF)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -2825,6 +2825,9 @@ class ScreenScanService : Service() {
     @Volatile private var autoArrangeEnabled = true
     @Volatile private var lastKnownModeSeq = -1
     @Volatile private var lastKnownSeriResetSeq = -1
+    @Volatile private var targetKonfSecP1 = 9
+    @Volatile private var targetKonfSecP2 = 7
+    @Volatile private var targetKonfSecP3 = 5
     @Volatile private var lastSeriResultSummary = ""
     @Volatile private var lastSeriExactZero = false
     @Volatile private var lastSeriFullCount = 0
@@ -3577,7 +3580,7 @@ class ScreenScanService : Service() {
                             if (isKing) "#3B2F0B" else "#13201B"
                         )
                         banner.addView(TextView(this).apply {
-                            val modeBanner = if (isKelilingMode) "[MODE RAJA TEMBAK KELILING]\n" else "[MODE NORMAL · PKV v2.7]\n"
+                            val modeBanner = if (isKelilingMode) "[MODE RAJA TEMBAK KELILING]\n" else "[MODE NORMAL · PKV v2.8]\n"
                             text = modeBanner + kingReason
                             setTextColor(Color.parseColor(if (isKing) "#FEF08A" else "#E2E8F0"))
                             textSize = 11.2f
@@ -3929,7 +3932,7 @@ class ScreenScanService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.7 · $slot ($roomCode) · $modeSubLabel")
+            .setContentTitle("PKV v2.8 · $slot ($roomCode) · $modeSubLabel")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -4375,6 +4378,12 @@ class ScreenScanService : Service() {
                     mainHandler.post { updateStatus(modeMsg) }
                 }
 
+                val konfObj = obj.optJSONObject("konfirmasiSecBySlot")
+                if (konfObj != null) {
+                    if (konfObj.has("p1")) targetKonfSecP1 = konfObj.optInt("p1", 9).coerceIn(2, 35)
+                    if (konfObj.has("p2")) targetKonfSecP2 = konfObj.optInt("p2", 7).coerceIn(2, 35)
+                    if (konfObj.has("p3")) targetKonfSecP3 = konfObj.optInt("p3", 5).coerceIn(2, 35)
+                }
                 val resObj = obj.optJSONObject("result")
                 lastSeriExactZero = resObj?.optBoolean("exactZero", false) == true
                 lastSeriResultSummary = resObj?.optString("summary", "").orEmpty()
@@ -4927,15 +4936,12 @@ class ScreenScanService : Service() {
                     }
                 }
 
-                // Smart staggered late-timer OK wait: all 3 seats wait until the green countdown bar runs low,
-                // staggered fast->mid->slow (P1 -> P2 -> P3) relative to each phone's initial full bar width!
-                val (minHoldMs, targetGreenRatio) = when (slot.lowercase()) {
-                    "p1" -> 16000L to 0.42f
-                    "p2" -> 20000L to 0.28f
-                    else -> 24000L to 0.16f
-                }
-                val holdForTimer = readyDelayMs >= 10000L
-                val effectiveMaxWaitMs = if (holdForTimer) readyDelayMs else 26000L
+                // Live countdown OK hold controlled by HP Induk's P1/P2/P3 SISA settings (re-read every tick).
+                fun currentTargetSec(): Int = when (slot.lowercase()) {
+                    "p1" -> targetKonfSecP1
+                    "p2" -> targetKonfSecP2
+                    else -> targetKonfSecP3
+                }.coerceIn(2, 35)
                 val waitStartAt = System.currentTimeMillis()
                 var stillHasOk = okVisible
                 var baselineGreenFrac = 0f
@@ -4944,59 +4950,58 @@ class ScreenScanService : Service() {
 
                 while (true) {
                     if (isPausedByUser || !PkvAutoTapService.isReady()) return@execute
+                    val targetSecLeft = currentTargetSec()
+                    val targetGreenRatio = (targetSecLeft / 45f).coerceIn(0.05f, 0.85f)
+                    val targetMaxWaitMs = ((45 - targetSecLeft).coerceIn(2, 42) * 1000L)
+                        .coerceAtMost(readyDelayMs.coerceAtLeast(10000L).coerceAtMost(43000L))
+                    val minHoldMs = if (targetSecLeft >= 24) 1200L else (targetMaxWaitMs - 8000L).coerceAtLeast(2500L)
                     val elapsed = System.currentTimeMillis() - waitStartAt
-                    if (elapsed >= effectiveMaxWaitMs) break
+                    if (elapsed >= targetMaxWaitMs) break
 
-                    if (holdForTimer) {
-                        val tBmp = acquireFrameOrCached(useCacheIfEmpty = false)
-                        if (tBmp != null) {
-                            val okNow = isRedOkButtonVisible(tBmp)
-                            val greenFrac = getGreenTimerBarFraction(tBmp)
-                            tBmp.recycle()
-                            stillHasOk = okNow
-                            if (!okNow) {
-                                noOkStreak += 1
-                                if (elapsed >= 3500L && noOkStreak >= 2) {
-                                    lastAutoArrangeStatus = "Ronde sudah berjalan ($label)"
-                                    return@execute
-                                }
-                            } else {
-                                noOkStreak = 0
+                    val tBmp = acquireFrameOrCached(useCacheIfEmpty = false)
+                    if (tBmp != null) {
+                        val okNow = isRedOkButtonVisible(tBmp)
+                        val greenFrac = getGreenTimerBarFraction(tBmp)
+                        tBmp.recycle()
+                        stillHasOk = okNow
+                        if (!okNow) {
+                            noOkStreak += 1
+                            if (elapsed >= 3500L && noOkStreak >= 2) {
+                                lastAutoArrangeStatus = "Ronde sudah berjalan ($label)"
+                                return@execute
                             }
-                            if (elapsed <= 3000L && greenFrac > baselineGreenFrac) {
-                                baselineGreenFrac = greenFrac
-                            } else if (baselineGreenFrac < 0.08f && greenFrac > baselineGreenFrac) {
-                                baselineGreenFrac = greenFrac
-                            }
-                            val relRatio = if (baselineGreenFrac >= 0.08f) {
-                                (greenFrac / baselineGreenFrac).coerceIn(0f, 1f)
-                            } else {
-                                -1f
-                            }
-                            val pct = if (relRatio >= 0f) (relRatio * 100f).toInt() else (greenFrac * 100f).toInt().coerceIn(0, 100)
-                            val secLeft = ((effectiveMaxWaitMs - elapsed) / 1000L).coerceAtLeast(0L)
-                            lastAutoArrangeStatus = "Tahan OK ($label) · bar ${pct}% · max ${secLeft}d"
-                            mainHandler.post {
-                                updateStatus("Kartu rapi! Tahan OK (${slot.uppercase()}) · sisa bar ${pct}% · max ${secLeft}d")
-                            }
-                            val barRunningLow = if (relRatio >= 0f) {
-                                relRatio <= targetGreenRatio || greenFrac <= 0.02f
-                            } else {
-                                false
-                            }
-                            if (elapsed >= minHoldMs && barRunningLow) {
-                                lowBarStreak += 1
-                                if (lowBarStreak >= 2) break
-                            } else {
-                                lowBarStreak = 0
-                            }
+                        } else {
+                            noOkStreak = 0
                         }
-                        Thread.sleep(450L)
-                    } else {
-                        val secLeft = ((effectiveMaxWaitMs - elapsed + 999L) / 1000L).coerceAtLeast(1L)
-                        lastAutoArrangeStatus = "Tersusun ($label) · OK dlm ${secLeft}d"
-                        Thread.sleep(minOf(450L, effectiveMaxWaitMs - elapsed))
+                        if (elapsed <= 3000L && greenFrac > baselineGreenFrac) {
+                            baselineGreenFrac = greenFrac
+                        } else if (baselineGreenFrac < 0.08f && greenFrac > baselineGreenFrac) {
+                            baselineGreenFrac = greenFrac
+                        }
+                        val relRatio = if (baselineGreenFrac >= 0.08f) {
+                            (greenFrac / baselineGreenFrac).coerceIn(0f, 1f)
+                        } else {
+                            -1f
+                        }
+                        val pct = if (relRatio >= 0f) (relRatio * 100f).toInt() else (greenFrac * 100f).toInt().coerceIn(0, 100)
+                        val secLeft = ((targetMaxWaitMs - elapsed) / 1000L).coerceAtLeast(0L)
+                        lastAutoArrangeStatus = "Tahan OK ($label) · bar ${pct}% · target ${targetSecLeft}d · max ${secLeft}d"
+                        mainHandler.post {
+                            updateStatus("Kartu rapi! Tahan OK (${slot.uppercase()}) · bar ${pct}% · target ${targetSecLeft}d · max ${secLeft}d")
+                        }
+                        val barRunningLow = if (relRatio >= 0f) {
+                            relRatio <= targetGreenRatio || greenFrac <= 0.03f
+                        } else {
+                            false
+                        }
+                        if (elapsed >= minHoldMs && barRunningLow) {
+                            lowBarStreak += 1
+                            if (lowBarStreak >= 2) break
+                        } else {
+                            lowBarStreak = 0
+                        }
                     }
+                    Thread.sleep(400L)
                 }
 
                 val checkBmp = acquireFrameOrCached(useCacheIfEmpty = false)
