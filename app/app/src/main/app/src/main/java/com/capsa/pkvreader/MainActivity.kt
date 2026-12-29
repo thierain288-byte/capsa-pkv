@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val modeLabel = if (tableMode == "seri") "MODE SERI" else "LAWAN"
             val autoLabel = if (autoArrange) "Susun Otomatis ON" else "Manual"
-            tvStatus.text = "Aktif PKV v2.9 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
+            tvStatus.text = "Aktif PKV v2.10 ($slot · $room · $modeLabel · $autoLabel · $engineLabel). Buka aplikasi PKV Games!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "PKV Capsa 4 HP · v2.9 (Timer OK Akurat + LAWAN OFF)"
+            text = "PKV Capsa 4 HP · v2.10 (Timer 60d Akurat + LAWAN OFF)"
             setTextColor(Color.WHITE)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -3933,7 +3933,7 @@ class ScreenScanService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("PKV v2.9 · $slot ($roomCode) · $modeSubLabel")
+            .setContentTitle("PKV v2.10 · $slot ($roomCode) · $modeSubLabel")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_search, "Scan", scanNowIntent)
@@ -4948,7 +4948,7 @@ class ScreenScanService : Service() {
                     else -> targetKonfSecP3
                 }.coerceIn(2, 35)
                 val holdStartAt = System.currentTimeMillis()
-                val startRefMs = if (roundFirstSeenAt in (holdStartAt - 44000L)..holdStartAt) roundFirstSeenAt else holdStartAt
+                val startRefMs = if (roundFirstSeenAt in (holdStartAt - 59000L)..holdStartAt) roundFirstSeenAt else holdStartAt
                 var stillHasOk = okVisible
                 var seenAnyBar = false
                 var emptyBarStreak = 0
@@ -4957,7 +4957,7 @@ class ScreenScanService : Service() {
                 while (true) {
                     if (roundGeneration.get() != expectedGen || isPausedByUser || !PkvAutoTapService.isReady()) return@execute
                     val targetSecLeft = currentTargetSec()
-                    val targetElapsedMs = ((45 - targetSecLeft).coerceIn(2, 43) * 1000L)
+                    val targetElapsedMs = ((60 - targetSecLeft).coerceIn(2, 58) * 1000L)
                     val now = System.currentTimeMillis()
                     val elapsedRound = now - startRefMs
                     val elapsedHold = now - holdStartAt
@@ -4987,7 +4987,7 @@ class ScreenScanService : Service() {
                             if (emptyBarStreak >= 3) break
                         }
                         val secLeftToClick = ((targetElapsedMs - elapsedRound + 999L) / 1000L).coerceAtLeast(0L)
-                        val estGameLeft = (45L - (elapsedRound / 1000L)).coerceAtLeast(0L)
+                        val estGameLeft = (60L - (elapsedRound / 1000L)).coerceAtLeast(0L)
                         lastAutoArrangeStatus = "Tahan OK ($label) · tekan ${secLeftToClick}d lagi (sisa ~${estGameLeft}d → target ${targetSecLeft}d)"
                         mainHandler.post {
                             updateStatus("Kartu rapi! Tahan OK (${slot.uppercase()}) · ${secLeftToClick}d lagi (target sisa ${targetSecLeft}d)")
